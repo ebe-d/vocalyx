@@ -1,293 +1,15 @@
 import json
 
-cells = []
+DEFAULT_REPO = "ebe-d/vocalyx"
 
 
-def to_lines(text):
+def to_lines(text: str):
     return [line + "\n" for line in text.splitlines()]
 
 
-# Cell 0: Header
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("""# 🎙️ Vocalyx — Kaggle Dedicated GPU Server (Git-Synced)
+_SECRET_HELPER_CODE = '''
+_SECRET_DIAGNOSTICS = {}
 
-Run the entire **Vocalyx** AI Telephony & Voice Cloning Platform on a free, dedicated **NVIDIA T4 / P100 GPU** on Kaggle with automatic **GitHub sync** and **Kaggle Secrets** support.
-
-### ⚡ Highlights:
-- 🔄 **Zero Zip Uploads:** Pulls the latest backend & audio assets directly from your private GitHub repository.
-- 🔐 **Zero Hardcoded Secrets:** Reads all API keys cleanly from Kaggle **Add-ons → Secrets**.
-- 🚀 **~150x Real-Time TTS:** Supports F5-TTS Flow-Matching, ultra-fast LuxTTS (~0.2s), and Native Indic/English Neural voices.
-- ⚡ **5-Second Hot Reload:** Use **Step 7** anytime you push backend changes without reinstalling dependencies.
-
----
-
-### ⚠️ One-Time Kaggle Setup Before Running:
-1. Right sidebar → **Accelerator:** **GPU T4 x2** (or **GPU P100**)
-2. Right sidebar → **Internet:** **On**
-3. Top bar → **Add-ons → Secrets** (only 1 required secret!):
-   - `NGROK_AUTH_TOKEN` *(required to expose the live HTTPS backend URL)*
-   - `GITHUB_TOKEN` *(only needed if repo is Private; skip if Public)*
-   - **All other API keys (`GROQ_API_KEY`, `TWILIO_*`, `TELEGRAM_*`, `WHATSAPP_*`) are entered directly in the Frontend Settings UI** — no `.env` or extra Kaggle Secrets required!
-""")
-})
-
-# Cell 1: Step 1 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("## Step 1: Verify Dedicated GPU Accelerator")
-})
-
-# Cell 2: Step 1 Code
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines("""# Check active GPU accelerator
-!nvidia-smi
-""")
-})
-
-# Cell 3: Step 2 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("""## Step 2: Install LuxTTS, F5-TTS & Vocalyx Dependencies
-Clones LuxTTS and installs diffusion vocoders, F5-TTS, Edge-TTS, and FastAPI dependencies.
-""")
-})
-
-# Cell 4: Step 2 Code
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines("""# 1. Clone LuxTTS repository if not already cloned
-!if [ ! -d "/kaggle/working/LuxTTS" ]; then git clone https://github.com/ysharma3501/LuxTTS.git /kaggle/working/LuxTTS; fi
-
-# 2. Install LuxTTS & neural vocoder dependencies
-!pip install -q -r /kaggle/working/LuxTTS/requirements.txt
-!pip install -q git+https://github.com/ysharma3501/LinaCodec.git
-!pip install -q piper-phonemize || pip install -q piper_phonemize -f https://k2-fsa.github.io/icefall/piper_phonemize.html || pip install -q piper-phonemize-cross
-
-# 3. Install F5-TTS and Edge-TTS directly
-!pip install -q f5-tts edge-tts
-
-# 4. Install Vocalyx server dependencies
-!pip install -q fastapi uvicorn[standard] pyngrok twilio groq sqlalchemy sentence-transformers faiss-cpu pypdf python-multipart soundfile
-
-# 5. Verify F5-TTS import
-import sys
-try:
-    import f5_tts
-    print("✅ F5-TTS package verified successfully!")
-except ImportError:
-    print("⚠️ Installing F5-TTS from GitHub repository...")
-    !pip install -q git+https://github.com/SWivid/F5-TTS.git
-
-print("✅ All LuxTTS, F5-TTS, and Vocalyx dependencies installed successfully!")
-""")
-})
-
-# Cell 5: Step 3 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("""## Step 3: Sync Latest Code & Voice Assets from GitHub
-Clones (or hard-pulls) the latest Vocalyx repository from GitHub directly into `/kaggle/working/vocaly`.
-""")
-})
-
-# Cell 6: Step 3 Code
-c6_code = """import os, sys, glob, shutil, subprocess
-
-DEFAULT_REPO = "ebe-d/vocalyx"
-dest_dir = "/kaggle/working/vocaly"
-backend_dir = os.path.join(dest_dir, "backend")
-tts_out = os.path.join(backend_dir, "tts_output")
-docs_out = os.path.join(backend_dir, "uploaded_docs")
-
-
-def _get_secret(name, default=""):
-    val = os.environ.get(name, "").strip()
-    if val:
-        return val
-    try:
-        from kaggle_secrets import UserSecretsClient
-        _cl = UserSecretsClient()
-        try:
-            _b = _cl.get_secret("VOCALYX_ENV")
-            if _b:
-                for raw_line in _b.splitlines():
-                    ln = raw_line.strip()
-                    if ln and not ln.startswith("#") and "=" in ln:
-                        k, v = ln.split("=", 1)
-                        k = k.strip()
-                        v = v.strip().strip('"').strip("'")
-                        if k and v and not os.environ.get(k):
-                            os.environ[k] = v
-        except Exception:
-            pass
-        val = os.environ.get(name, "").strip() or (_cl.get_secret(name) or "").strip()
-        if val:
-            os.environ[name] = val
-            return val
-    except Exception:
-        pass
-    return default
-
-
-github_repo = _get_secret("GITHUB_REPO", DEFAULT_REPO).replace("https://github.com/", "").strip("/")
-github_token = _get_secret("GITHUB_TOKEN", "")
-branch = _get_secret("GITHUB_BRANCH", "main")
-
-if github_token:
-    clone_url = f"https://x-access-token:{github_token}@github.com/{github_repo}.git"
-else:
-    clone_url = f"https://github.com/{github_repo}.git"
-
-# 1. Clone or pull latest commit from GitHub
-if os.path.isdir(os.path.join(dest_dir, ".git")):
-    print(f"🔄 Pulling latest changes from github.com/{github_repo} ({branch})...")
-    subprocess.run(["git", "-C", dest_dir, "remote", "set-url", "origin", clone_url], check=True)
-    subprocess.run(["git", "-C", dest_dir, "fetch", "--depth", "1", "origin", branch], check=True)
-    subprocess.run(["git", "-C", dest_dir, "reset", "--hard", f"origin/{branch}"], check=True)
-    print("✅ Repository updated to latest commit!")
-else:
-    if os.path.exists(dest_dir) and not os.listdir(dest_dir):
-        shutil.rmtree(dest_dir, ignore_errors=True)
-    if not os.path.exists(dest_dir):
-        print(f"📦 Cloning github.com/{github_repo} ({branch})...")
-        subprocess.run(["git", "clone", "--depth", "1", "-b", branch, clone_url, dest_dir], check=True)
-        print("✅ Repository cloned successfully!")
-    else:
-        print(f"ℹ️ Using existing folder {dest_dir}; syncing via git init/fetch...")
-        subprocess.run(["git", "-C", dest_dir, "init"], check=True)
-        subprocess.run(["git", "-C", dest_dir, "remote", "remove", "origin"], check=False)
-        subprocess.run(["git", "-C", dest_dir, "remote", "add", "origin", clone_url], check=True)
-        subprocess.run(["git", "-C", dest_dir, "fetch", "--depth", "1", "origin", branch], check=True)
-        subprocess.run(["git", "-C", dest_dir, "reset", "--hard", f"origin/{branch}"], check=True)
-        print("✅ Repository synced to latest commit!")
-
-os.makedirs(tts_out, exist_ok=True)
-os.makedirs(docs_out, exist_ok=True)
-
-# 2. Ensure voice_clone.mp3 is present in root, backend/, and /kaggle/working/
-vclones = [p for p in [
-    os.path.join(dest_dir, "voice_clone.mp3"),
-    os.path.join(backend_dir, "voice_clone.mp3"),
-] + glob.glob("/kaggle/**/voice_clone.mp3", recursive=True) if os.path.exists(p) and os.path.getsize(p) > 0]
-
-if vclones:
-    vc_src = vclones[0]
-    for target in [
-        os.path.join(dest_dir, "voice_clone.mp3"),
-        os.path.join(backend_dir, "voice_clone.mp3"),
-        "/kaggle/working/voice_clone.mp3",
-    ]:
-        if os.path.abspath(vc_src) != os.path.abspath(target):
-            shutil.copy2(vc_src, target)
-    print(f"✅ Voice clone audio synced from: {vc_src}")
-else:
-    print("⚠️ WARNING: voice_clone.mp3 not found in repo or /kaggle!")
-
-# 3. Sync default_voices into backend/default_voices and backend/tts_output
-dv_sources = [
-    os.path.join(dest_dir, "default_voices"),
-    os.path.join(backend_dir, "default_voices"),
-] + glob.glob("/kaggle/input/**/default_voices", recursive=True)
-
-for src in dv_sources:
-    files = glob.glob(os.path.join(src, "*.*")) if os.path.isdir(src) else []
-    if files:
-        for f in files:
-            for target_d in [
-                os.path.join(dest_dir, "default_voices"),
-                os.path.join(backend_dir, "default_voices"),
-                tts_out,
-                "/kaggle/working/default_voices",
-                "/kaggle/working/tts_output",
-            ]:
-                os.makedirs(target_d, exist_ok=True)
-                dst_f = os.path.join(target_d, os.path.basename(f))
-                if os.path.abspath(f) != os.path.abspath(dst_f):
-                    shutil.copy2(f, dst_f)
-        print(f"✅ Synced {len(files)} studio voice files into {tts_out}")
-        break
-
-# 4. Generate studio carrier voices only if any are still missing
-try:
-    for d in [os.path.join(dest_dir, "default_voices"), tts_out]:
-        os.makedirs(d, exist_ok=True)
-        j_wav = os.path.join(d, "joanna_greeting.wav")
-        if not os.path.exists(j_wav):
-            j_mp3 = os.path.join(d, "joanna_greeting.mp3")
-            os.system(f'{sys.executable} -m edge_tts --text "Hello, thank you for calling Vocalyx! My name is Joanna. How may I assist you today?" --voice en-US-JennyNeural --write-media {j_mp3} >/dev/null 2>&1')
-            os.system(f'ffmpeg -y -i {j_mp3} -ar 48000 -ac 1 -c:a pcm_s16le {j_wav} >/dev/null 2>&1')
-        f_ref_wav = os.path.join(d, "female_reference.wav")
-        if not os.path.exists(f_ref_wav) and os.path.exists(j_wav):
-            shutil.copy2(j_wav, f_ref_wav)
-        m_wav = os.path.join(d, "matthew_greeting.wav")
-        if not os.path.exists(m_wav):
-            m_mp3 = os.path.join(d, "matthew_greeting.mp3")
-            os.system(f'{sys.executable} -m edge_tts --text "Hello there, thank you for calling Vocalyx. This is Matthew speaking. How can I help you today?" --voice en-US-GuyNeural --write-media {m_mp3} >/dev/null 2>&1')
-            os.system(f'ffmpeg -y -i {m_mp3} -ar 48000 -ac 1 -c:a pcm_s16le {m_wav} >/dev/null 2>&1')
-        s_wav = os.path.join(d, "sapna_greeting.wav")
-        if not os.path.exists(s_wav):
-            s_mp3 = os.path.join(d, "sapna_greeting.mp3")
-            os.system(f'{sys.executable} -m edge_tts --text "ನಮಸ್ಕಾರ, ವೋಕಲಿಕ್ಸ್‌ಗೆ ಸ್ವಾಗತ! ನನ್ನ ಹೆಸರು ಸ್ವಪ್ನಾ." --voice kn-IN-SapnaNeural --write-media {s_mp3} >/dev/null 2>&1')
-            os.system(f'ffmpeg -y -i {s_mp3} -ar 48000 -ac 1 -c:a pcm_s16le {s_wav} >/dev/null 2>&1')
-        g_wav = os.path.join(d, "gagan_greeting.wav")
-        if not os.path.exists(g_wav):
-            g_mp3 = os.path.join(d, "gagan_greeting.mp3")
-            os.system(f'{sys.executable} -m edge_tts --text "ನಮಸ್ಕಾರ, ವೋಕಲಿಕ್ಸ್‌ಗೆ ಸ್ವಾಗತ! ನನ್ನ ಹೆಸರು ಗಗನ್." --voice kn-IN-GaganNeural --write-media {g_mp3} >/dev/null 2>&1')
-            os.system(f'ffmpeg -y -i {g_mp3} -ar 48000 -ac 1 -c:a pcm_s16le {g_wav} >/dev/null 2>&1')
-        sw_wav = os.path.join(d, "swara_greeting.wav")
-        if not os.path.exists(sw_wav):
-            sw_mp3 = os.path.join(d, "swara_greeting.mp3")
-            os.system(f'{sys.executable} -m edge_tts --text "नमस्ते, वोकलिक्स में आपका स्वागत है! मेरा नाम स्वरा है।" --voice hi-IN-SwaraNeural --write-media {sw_mp3} >/dev/null 2>&1')
-            os.system(f'ffmpeg -y -i {sw_mp3} -ar 48000 -ac 1 -c:a pcm_s16le {sw_wav} >/dev/null 2>&1')
-        md_wav = os.path.join(d, "madhur_greeting.wav")
-        if not os.path.exists(md_wav):
-            md_mp3 = os.path.join(d, "madhur_greeting.mp3")
-            os.system(f'{sys.executable} -m edge_tts --text "नमस्ते, वोकलिक्स में आपका स्वागत है! मेरा नाम मधुर है।" --voice hi-IN-MadhurNeural --write-media {md_mp3} >/dev/null 2>&1')
-            os.system(f'ffmpeg -y -i {md_mp3} -ar 48000 -ac 1 -c:a pcm_s16le {md_wav} >/dev/null 2>&1')
-except Exception as _v_err:
-    print(f"Voice check note: {_v_err}")
-
-print("✅ Step 3 complete: Code & audio assets synced!")
-"""
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines(c6_code)
-})
-
-# Cell 7: Step 4 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("## Step 4: Load Ngrok Tunnel Token (All App API Keys Are Set in Frontend)")
-})
-
-# Cell 8: Step 4 Code
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines("""import os, glob, json
-
-# Engine defaults
-os.environ.setdefault("TWILIO_VOICE_ENGINE", "f5tts")
-os.environ.setdefault("TTS_ENGINE", "f5tts")
-os.environ.setdefault("WHATSAPP_FROM_PHONE", "whatsapp:+14155238886")
 
 def _apply_env_text(raw_text):
     if not raw_text:
@@ -317,63 +39,359 @@ def _apply_env_text(raw_text):
             count += 1
     return count
 
-try:
-    from kaggle_secrets import UserSecretsClient
-    _client = UserSecretsClient()
-except Exception:
-    _client = None
 
-# Optional bulk/legacy secrets loader (never required for Groq/Twilio/Telegram/WhatsApp)
-if _client is not None:
-    for _secret_name in ("NGROK_AUTH_TOKEN", "GITHUB_TOKEN", "VOCALYX_ENV"):
+def _read_provider_secret(name):
+    # 1. Google Colab Secrets (left sidebar -> key icon -> toggle Notebook access ON)
+    try:
+        from google.colab import userdata
         try:
-            _val = (_client.get_secret(_secret_name) or "").strip()
-            if _val:
-                if _secret_name == "VOCALYX_ENV":
-                    _apply_env_text(_val)
-                elif not os.environ.get(_secret_name):
-                    os.environ[_secret_name] = _val
+            val = (userdata.get(name) or "").strip()
+            if val:
+                _SECRET_DIAGNOSTICS[name] = "Colab userdata"
+                return val
+        except Exception as colab_err:
+            _SECRET_DIAGNOSTICS[name] = f"Colab userdata: {type(colab_err).__name__}: {colab_err}"
+    except ImportError:
+        pass
+
+    # 2. Kaggle Secrets (Add-ons -> Secrets -> check Attach to Notebook)
+    try:
+        from kaggle_secrets import UserSecretsClient
+        client = UserSecretsClient()
+        try:
+            val = (client.get_secret(name) or "").strip()
+            if val:
+                _SECRET_DIAGNOSTICS[name] = "Kaggle UserSecretsClient"
+                return val
+        except Exception as kag_err:
+            _SECRET_DIAGNOSTICS[name] = f"Kaggle Secrets: {type(kag_err).__name__}: {kag_err}"
+    except ImportError:
+        pass
+
+    return ""
+
+
+def _get_secret(name, default=""):
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+
+    # Check bulk VOCALYX_ENV secret on either Colab or Kaggle once if present
+    if not os.environ.get("_VOCALYX_ENV_CHECKED"):
+        os.environ["_VOCALYX_ENV_CHECKED"] = "1"
+        bulk = _read_provider_secret("VOCALYX_ENV")
+        if bulk:
+            _apply_env_text(bulk)
+
+    val = os.environ.get(name, "").strip() or _read_provider_secret(name)
+    if val:
+        os.environ[name] = val
+        return val
+    return default
+'''.strip()
+
+
+def _render(template: str, cfg: dict) -> str:
+    out = template
+    for key, value in cfg.items():
+        out = out.replace(f"__{key}__", value)
+    return out
+
+
+def build_notebook(platform: str) -> dict:
+    is_colab = platform == "colab"
+    cfg = {
+        "WORK_DIR": "/content" if is_colab else "/kaggle/working",
+        "DEST_DIR": "/content/vocalyx" if is_colab else "/kaggle/working/vocaly",
+        "DEFAULT_REPO": DEFAULT_REPO,
+        "SECRET_HELPER": _SECRET_HELPER_CODE,
+        "PLATFORM_NAME": "Google Colab" if is_colab else "Kaggle",
+        "ACCEL_HINT": (
+            "Runtime → Change runtime type → **T4 GPU** (Hardware accelerator)"
+            if is_colab
+            else "Right sidebar → **Accelerator:** **GPU T4 x2** (or **GPU P100**)"
+        ),
+        "SECRETS_UI": (
+            "Left sidebar → **🔑 Secrets** → add `NGROK_AUTH_TOKEN` and toggle **Notebook access ON**"
+            if is_colab
+            else "Top bar → **Add-ons → Secrets** → add `NGROK_AUTH_TOKEN` and check the **Attach** box"
+        ),
+        "ZIP_FALLBACK_NOTE": (
+            " (or extracts `/content/vocalyx.zip` if uploaded)" if is_colab else ""
+        ),
+    }
+
+    if is_colab:
+        header_md = """# 🎙️ Vocalyx — Google Colab Dedicated GPU Server (Git-Synced)
+
+Run the entire **Vocalyx** AI Telephony & Voice Cloning Platform on a free **NVIDIA T4 GPU (16 GB VRAM)** on Google Colab with automatic **GitHub sync** and **Colab Secrets** support.
+
+### ⚡ Highlights:
+- 🔄 **Zero Zip Uploads:** Pulls the latest backend, F5-TTS / LuxTTS / Edge-TTS engines & voice assets directly from GitHub (`ebe-d/vocalyx`), with `/content/vocalyx.zip` supported as an offline fallback.
+- 🔐 **Clean Secret Loading:** Reads `NGROK_AUTH_TOKEN` from Colab **🔑 Secrets** (and falls back cleanly to Kaggle Secrets or `.env`).
+- 🚀 **Real-Time Hybrid TTS:** Supports F5-TTS Flow-Matching voice cloning, ultra-fast LuxTTS, and Native English / Kannada / Hindi neural studio voices.
+- ⚡ **5-Second Hot Reload:** Use **Step 7** anytime you push backend changes without reinstalling dependencies.
+
+---
+
+### ⚠️ One-Time Google Colab Setup Before Running:
+1. Top menu → **Runtime → Change runtime type → T4 GPU**
+2. Left sidebar → **🔑 Secrets** (only 1 required secret!):
+   - `NGROK_AUTH_TOKEN` *(required to expose the live HTTPS backend URL)* — make sure **"Notebook access"** is toggled **ON**!
+   - `GITHUB_TOKEN` *(only needed if your GitHub repo is Private; leave unset if Public)*
+   - **All other API keys (`GROQ_API_KEY`, `TWILIO_*`, `TELEGRAM_*`, `WHATSAPP_*`) are entered directly in the Frontend Settings UI** — no `.env` or extra secrets required!
+"""
+    else:
+        header_md = """# 🎙️ Vocalyx — Kaggle Dedicated GPU Server (Git-Synced)
+
+Run the entire **Vocalyx** AI Telephony & Voice Cloning Platform on a free, dedicated **NVIDIA T4 / P100 GPU** on Kaggle with automatic **GitHub sync** and **Kaggle Secrets** support.
+
+### ⚡ Highlights:
+- 🔄 **Zero Zip Uploads:** Pulls the latest backend & audio assets directly from your GitHub repository (`ebe-d/vocalyx`).
+- 🔐 **Clean Secret Loading:** Reads `NGROK_AUTH_TOKEN` cleanly from Kaggle **Add-ons → Secrets** (and also supports Colab `userdata` if opened in Colab).
+- 🚀 **Real-Time Hybrid TTS:** Supports F5-TTS Flow-Matching, ultra-fast LuxTTS, and Native Indic/English Neural voices.
+- ⚡ **5-Second Hot Reload:** Use **Step 7** anytime you push backend changes without reinstalling dependencies.
+
+---
+
+### ⚠️ One-Time Kaggle Setup Before Running:
+1. Right sidebar → **Accelerator:** **GPU T4 x2** (or **GPU P100**)
+2. Right sidebar → **Internet:** **On**
+3. Top bar → **Add-ons → Secrets** (only 1 required secret!):
+   - `NGROK_AUTH_TOKEN` *(required to expose the live HTTPS backend URL)* — make sure the **checkbox next to `NGROK_AUTH_TOKEN` is checked**!
+   - `GITHUB_TOKEN` *(only needed if repo is Private; skip if Public)*
+   - **All other API keys (`GROQ_API_KEY`, `TWILIO_*`, `TELEGRAM_*`, `WHATSAPP_*`) are entered directly in the Frontend Settings UI** — no `.env` or extra Kaggle Secrets required!
+"""
+
+    step2_code = _render(
+        '''import os, shutil, subprocess, sys
+
+WORK_DIR = "__WORK_DIR__"
+lux_dir = os.path.join(WORK_DIR, "LuxTTS")
+
+# Ensure ffmpeg is installed (needed for pydub / reference clip trimming & Edge-TTS wav conversion)
+if not shutil.which("ffmpeg"):
+    print("📦 Installing ffmpeg...")
+    os.system("apt-get -qq -y update && apt-get -qq -y install ffmpeg >/dev/null 2>&1")
+
+# 1. Clone LuxTTS repository if not already cloned
+if not os.path.isdir(lux_dir):
+    subprocess.run(["git", "clone", "https://github.com/ysharma3501/LuxTTS.git", lux_dir], check=True)
+
+# 2. Install LuxTTS & neural vocoder dependencies
+!pip install -q -r {lux_dir}/requirements.txt
+!pip install -q git+https://github.com/ysharma3501/LinaCodec.git
+!pip install -q piper-phonemize || pip install -q piper_phonemize -f https://k2-fsa.github.io/icefall/piper_phonemize.html || pip install -q piper-phonemize-cross
+
+# 3. Install F5-TTS and Edge-TTS directly
+!pip install -q f5-tts edge-tts
+
+# 4. Install Vocalyx server dependencies
+!pip install -q fastapi uvicorn[standard] pyngrok twilio groq sqlalchemy sentence-transformers faiss-cpu pypdf python-multipart soundfile
+
+# 5. Verify F5-TTS import
+try:
+    import f5_tts
+    print("✅ F5-TTS package verified successfully!")
+except ImportError:
+    print("⚠️ Installing F5-TTS from GitHub repository...")
+    !pip install -q git+https://github.com/SWivid/F5-TTS.git
+
+print("✅ All LuxTTS, F5-TTS, and Vocalyx dependencies installed successfully!")
+''',
+        cfg,
+    )
+
+    step3_code = _render(
+        '''import os, sys, glob, json, shutil, subprocess
+
+DEFAULT_REPO = "__DEFAULT_REPO__"
+WORK_DIR = "__WORK_DIR__"
+dest_dir = "__DEST_DIR__"
+backend_dir = os.path.join(dest_dir, "backend")
+tts_out = os.path.join(backend_dir, "tts_output")
+docs_out = os.path.join(backend_dir, "uploaded_docs")
+
+__SECRET_HELPER__
+
+github_repo = _get_secret("GITHUB_REPO", DEFAULT_REPO).replace("https://github.com/", "").strip("/")
+github_token = _get_secret("GITHUB_TOKEN", "")
+branch = _get_secret("GITHUB_BRANCH", "main")
+
+if github_token:
+    clone_url = f"https://x-access-token:{github_token}@github.com/{github_repo}.git"
+else:
+    clone_url = f"https://github.com/{github_repo}.git"
+
+# 1. Clone or pull latest commit from GitHub (with optional Colab zip fallback)
+try:
+    if os.path.isdir(os.path.join(dest_dir, ".git")):
+        print(f"🔄 Pulling latest changes from github.com/{github_repo} ({branch})...")
+        subprocess.run(["git", "-C", dest_dir, "remote", "set-url", "origin", clone_url], check=True)
+        subprocess.run(["git", "-C", dest_dir, "fetch", "--depth", "1", "origin", branch], check=True)
+        subprocess.run(["git", "-C", dest_dir, "reset", "--hard", f"origin/{branch}"], check=True)
+        print("✅ Repository updated to latest commit!")
+    else:
+        if os.path.exists(dest_dir) and not os.listdir(dest_dir):
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        if not os.path.exists(dest_dir):
+            print(f"📦 Cloning github.com/{github_repo} ({branch})...")
+            subprocess.run(["git", "clone", "--depth", "1", "-b", branch, clone_url, dest_dir], check=True)
+            print("✅ Repository cloned successfully!")
+        else:
+            print(f"ℹ️ Using existing folder {dest_dir}; syncing via git init/fetch...")
+            subprocess.run(["git", "-C", dest_dir, "init"], check=True)
+            subprocess.run(["git", "-C", dest_dir, "remote", "remove", "origin"], check=False)
+            subprocess.run(["git", "-C", dest_dir, "remote", "add", "origin", clone_url], check=True)
+            subprocess.run(["git", "-C", dest_dir, "fetch", "--depth", "1", "origin", branch], check=True)
+            subprocess.run(["git", "-C", dest_dir, "reset", "--hard", f"origin/{branch}"], check=True)
+            print("✅ Repository synced to latest commit!")
+except Exception as git_err:
+    zip_cand = os.path.join(WORK_DIR, "vocalyx.zip")
+    if os.path.exists(zip_cand):
+        print(f"⚠️ Git sync skipped ({git_err}); extracting {zip_cand}...")
+        os.makedirs(dest_dir, exist_ok=True)
+        subprocess.run(["unzip", "-q", "-o", zip_cand, "-d", dest_dir], check=True)
+        print("✅ Extracted vocalyx.zip!")
+    else:
+        raise
+
+os.makedirs(tts_out, exist_ok=True)
+os.makedirs(docs_out, exist_ok=True)
+
+# 2. Ensure voice_clone.mp3 is present in root, backend/, and WORK_DIR
+vclones = [p for p in [
+    os.path.join(dest_dir, "voice_clone.mp3"),
+    os.path.join(backend_dir, "voice_clone.mp3"),
+] + glob.glob(os.path.join(WORK_DIR, "**/voice_clone.mp3"), recursive=True) if os.path.exists(p) and os.path.getsize(p) > 0]
+
+if vclones:
+    vc_src = vclones[0]
+    for target in [
+        os.path.join(dest_dir, "voice_clone.mp3"),
+        os.path.join(backend_dir, "voice_clone.mp3"),
+        os.path.join(WORK_DIR, "voice_clone.mp3"),
+    ]:
+        if os.path.abspath(vc_src) != os.path.abspath(target):
+            shutil.copy2(vc_src, target)
+    print(f"✅ Voice clone audio synced from: {vc_src}")
+else:
+    print(f"⚠️ WARNING: voice_clone.mp3 not found in repo or {WORK_DIR}!")
+
+# 3. Sync default_voices into backend/default_voices and backend/tts_output
+dv_sources = [
+    os.path.join(dest_dir, "default_voices"),
+    os.path.join(backend_dir, "default_voices"),
+    os.path.join(WORK_DIR, "default_voices"),
+] + glob.glob("/kaggle/input/**/default_voices", recursive=True)
+
+for src in dv_sources:
+    files = glob.glob(os.path.join(src, "*.*")) if os.path.isdir(src) else []
+    if files:
+        for f in files:
+            for target_d in [
+                os.path.join(dest_dir, "default_voices"),
+                os.path.join(backend_dir, "default_voices"),
+                tts_out,
+                os.path.join(WORK_DIR, "default_voices"),
+                os.path.join(WORK_DIR, "tts_output"),
+            ]:
+                os.makedirs(target_d, exist_ok=True)
+                dst_f = os.path.join(target_d, os.path.basename(f))
+                if os.path.abspath(f) != os.path.abspath(dst_f):
+                    shutil.copy2(f, dst_f)
+        print(f"✅ Synced {len(files)} studio voice files into {tts_out}")
+        break
+
+# 4. Generate studio carrier voices only if any are still missing
+try:
+    for d in [os.path.join(dest_dir, "default_voices"), tts_out]:
+        os.makedirs(d, exist_ok=True)
+        voices_spec = [
+            ("joanna_greeting.wav", "joanna_greeting.mp3", "en-US-JennyNeural", "Hello, thank you for calling Vocalyx! My name is Joanna. How may I assist you today?"),
+            ("matthew_greeting.wav", "matthew_greeting.mp3", "en-US-GuyNeural", "Hello there, thank you for calling Vocalyx. This is Matthew speaking. How can I help you today?"),
+            ("sapna_greeting.wav", "sapna_greeting.mp3", "kn-IN-SapnaNeural", "ನಮಸ್ಕಾರ, ವೋಕಲಿಕ್ಸ್‌ಗೆ ಸ್ವಾಗತ! ನನ್ನ ಹೆಸರು ಸ್ವಪ್ನಾ."),
+            ("gagan_greeting.wav", "gagan_greeting.mp3", "kn-IN-GaganNeural", "ನಮಸ್ಕಾರ, ವೋಕಲಿಕ್ಸ್‌ಗೆ ಸ್ವಾಗತ! ನನ್ನ ಹೆಸರು ಗಗನ್."),
+            ("swara_greeting.wav", "swara_greeting.mp3", "hi-IN-SwaraNeural", "नमस्ते, वोकलिक्स में आपका स्वागत है! मेरा नाम स्वरा है।"),
+            ("madhur_greeting.wav", "madhur_greeting.mp3", "hi-IN-MadhurNeural", "नमस्ते, वोकलिक्स में आपका स्वागत है! मेरा नाम मधुर है।"),
+        ]
+        for wav_name, mp3_name, voice_id, text_line in voices_spec:
+            wav_p = os.path.join(d, wav_name)
+            if not os.path.exists(wav_p):
+                mp3_p = os.path.join(d, mp3_name)
+                subprocess.run([sys.executable, "-m", "edge_tts", "--text", text_line, "--voice", voice_id, "--write-media", mp3_p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["ffmpeg", "-y", "-i", mp3_p, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", wav_p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        f_ref_wav = os.path.join(d, "female_reference.wav")
+        j_wav = os.path.join(d, "joanna_greeting.wav")
+        if not os.path.exists(f_ref_wav) and os.path.exists(j_wav):
+            shutil.copy2(j_wav, f_ref_wav)
+except Exception as _v_err:
+    print(f"Voice check note: {_v_err}")
+
+print("✅ Step 3 complete: Code & audio assets synced!")
+''',
+        cfg,
+    )
+
+    step4_code = _render(
+        '''import os, glob, json
+
+# Engine defaults
+os.environ.setdefault("TWILIO_VOICE_ENGINE", "f5tts")
+os.environ.setdefault("TTS_ENGINE", "f5tts")
+os.environ.setdefault("WHATSAPP_FROM_PHONE", "whatsapp:+14155238886")
+
+# Optional emergency inline fallback (leave blank when using Colab/Kaggle Secrets)
+MANUAL_NGROK_TOKEN = ""
+
+__SECRET_HELPER__
+
+if MANUAL_NGROK_TOKEN.strip() and not os.environ.get("NGROK_AUTH_TOKEN"):
+    os.environ["NGROK_AUTH_TOKEN"] = MANUAL_NGROK_TOKEN.strip()
+
+# Trigger provider lookup
+_token = _get_secret("NGROK_AUTH_TOKEN", "")
+
+# Optional .env files in working dir, repo, or Kaggle Datasets
+for _env_cand in [
+    os.path.join("__WORK_DIR__", ".env"),
+    os.path.join("__DEST_DIR__", ".env"),
+] + glob.glob("/kaggle/input/**/.env", recursive=True):
+    if os.path.exists(_env_cand):
+        try:
+            with open(_env_cand, "r", encoding="utf-8") as _ef:
+                _apply_env_text(_ef.read())
         except Exception:
             pass
 
-# Optional private dataset .env if attached
-for _env_cand in glob.glob("/kaggle/input/**/.env", recursive=True):
-    try:
-        with open(_env_cand, "r", encoding="utf-8") as _ef:
-            _apply_env_text(_ef.read())
-    except Exception:
-        pass
-
 ngrok_ok = bool(os.environ.get("NGROK_AUTH_TOKEN", "").strip())
-print(f"  NGROK_AUTH_TOKEN: {'✅ loaded' if ngrok_ok else '❌ NOT SET (add NGROK_AUTH_TOKEN in Add-ons -> Secrets)'}")
+if ngrok_ok:
+    print("  NGROK_AUTH_TOKEN: ✅ loaded")
+else:
+    diag = _SECRET_DIAGNOSTICS.get("NGROK_AUTH_TOKEN", "Neither Colab userdata nor kaggle_secrets returned a value")
+    print(f"  NGROK_AUTH_TOKEN: ❌ NOT SET ({diag})")
+    print("  👉 Fix: __SECRETS_UI__ (or paste into MANUAL_NGROK_TOKEN above).")
 print("ℹ️  Frontend Token Mode active: Groq, Twilio, Telegram, WhatsApp & SMS keys are set directly in the web Settings UI.")
 print("✅ Step 4 complete!")
-""")
-})
+''',
+        cfg,
+    )
 
-# Cell 9: Step 5 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("""## Step 5: Pre-Warm Cloned Voice on Dedicated GPU (F5-TTS / LuxTTS)
-Loads active TTS engine into GPU VRAM and synthesizes the zero-latency cloned voice telephony files (`prewarmed_greeting.wav`, `prewarmed_reprompt.wav`, `prewarmed_goodbye.wav`).
-""")
-})
-
-# Cell 10: Step 5 Code
-c10_code = """import sys, os, time
+    step5_code = _render(
+        '''import sys, os, time, subprocess
 
 for k in ["PYTHONHASHSEED", "PYTHONDEVMODE"]:
     os.environ.pop(k, None)
 os.environ["PYTHONHASHSEED"] = "0"
 
-dest_dir = "/kaggle/working/vocaly"
+WORK_DIR = "__WORK_DIR__"
+dest_dir = "__DEST_DIR__"
 backend_dir = os.path.join(dest_dir, "backend")
 os.makedirs(dest_dir, exist_ok=True)
 os.chdir(dest_dir)
 
 # Configure module search paths
-for p in [dest_dir, backend_dir, "/kaggle/working/LuxTTS", "/kaggle/working"]:
+for p in [dest_dir, backend_dir, os.path.join(WORK_DIR, "LuxTTS"), WORK_DIR]:
     if os.path.exists(p) and p not in sys.path:
         sys.path.insert(0, p)
 
@@ -385,7 +403,6 @@ try:
     import f5_tts
 except ImportError:
     print("📦 Auto-installing f5-tts...")
-    import subprocess
     subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "f5-tts"])
 
 print("🔥 Pre-warming natural cloned voice on dedicated NVIDIA GPU...")
@@ -399,46 +416,33 @@ print("⚡ Testing live dynamic synthesis speed:")
 tb = time.time()
 test_path = tts_engine.synthesize("Hello, this is Alex calling from Vocalyx. How may I assist you today?")
 print(f"🎉 Benchmark complete: Generated cloned speech in {time.time() - tb:.3f}s!")
-"""
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines(c10_code)
-})
+''',
+        cfg,
+    )
 
-# Cell 11: Step 6 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("""## Step 6: Connect Ngrok & Launch Live Vocalyx Server
-Starts the public ngrok tunnel on port 8000 and launches the live FastAPI server with real-time logging.
-""")
-})
-
-# Cell 12: Step 6 Code
-c12_code = """import os, sys, time, subprocess
+    step6_code = _render(
+        '''import os, sys, json, time, subprocess
 from pyngrok import ngrok, conf
+
+WORK_DIR = "__WORK_DIR__"
+dest_dir = "__DEST_DIR__"
+lux_dir = os.path.join(WORK_DIR, "LuxTTS")
+
+__SECRET_HELPER__
 
 # 1. Clean up any existing server processes
 os.system("pkill -9 -f 'main.py' 2>/dev/null")
 os.system("pkill -9 -f 'uvicorn' 2>/dev/null")
 time.sleep(1)
 
-# 2. Load NGROK_AUTH_TOKEN from env or Kaggle Secrets
-NGROK_AUTH_TOKEN = os.environ.get("NGROK_AUTH_TOKEN", "").strip()
+# 2. Load NGROK_AUTH_TOKEN from env, Colab userdata, or Kaggle Secrets
+NGROK_AUTH_TOKEN = _get_secret("NGROK_AUTH_TOKEN", "")
 if not NGROK_AUTH_TOKEN:
-    try:
-        from kaggle_secrets import UserSecretsClient
-        NGROK_AUTH_TOKEN = (UserSecretsClient().get_secret("NGROK_AUTH_TOKEN") or "").strip()
-        if NGROK_AUTH_TOKEN:
-            os.environ["NGROK_AUTH_TOKEN"] = NGROK_AUTH_TOKEN
-    except Exception:
-        pass
-
-if not NGROK_AUTH_TOKEN:
-    raise RuntimeError("NGROK_AUTH_TOKEN is missing! Add it to Kaggle Add-ons -> Secrets and run Step 4.")
+    diag = _SECRET_DIAGNOSTICS.get("NGROK_AUTH_TOKEN", "")
+    raise RuntimeError(
+        f"NGROK_AUTH_TOKEN is missing! ({diag}) "
+        "__SECRETS_UI__, then re-run Step 4 or Step 6."
+    )
 
 conf.get_default().auth_token = NGROK_AUTH_TOKEN
 try:
@@ -456,7 +460,7 @@ public_url = str(tunnel.public_url).rstrip("/")
 os.environ["PUBLIC_BASE_URL"] = public_url
 
 print("=" * 65)
-print("🚀 VOCALYX MULTI-TURN AI TELEPHONY IS LIVE!")
+print("🚀 VOCALYX MULTI-TURN AI TELEPHONY IS LIVE (__PLATFORM_NAME__)!")
 print(f"🌐 PUBLIC BASE URL: {public_url}")
 print(f"📞 TWILIO WEBHOOK URL: {public_url}/api/twilio/voice")
 print("=" * 65)
@@ -471,16 +475,16 @@ env_vars = dict(
     PUBLIC_BASE_URL=public_url,
     PORT="8000",
     PYTHONHASHSEED="0",
-    PYTHONPATH="/kaggle/working/vocaly:/kaggle/working/vocaly/backend:/kaggle/working/LuxTTS:/kaggle/working"
+    PYTHONPATH=f"{dest_dir}:{os.path.join(dest_dir, 'backend')}:{lux_dir}:{WORK_DIR}"
 )
 
 proc = subprocess.Popen(
-    ["python", "-u", "main.py"],
+    [sys.executable, "-u", "main.py"],
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     text=True,
     bufsize=1,
-    cwd="/kaggle/working/vocaly",
+    cwd=dest_dir,
     env=env_vars
 )
 time.sleep(2)
@@ -492,68 +496,29 @@ except KeyboardInterrupt:
     print("Shutting down server...")
     proc.terminate()
     ngrok.kill()
-"""
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines(c12_code)
-})
+''',
+        cfg,
+    )
 
-# Cell 13: Step 7 Markdown
-cells.append({
-    "cell_type": "markdown",
-    "metadata": {},
-    "source": to_lines("""## Step 7: 5-Second Hot Reload & Restart (After `git push`)
-Stop Step 6 (Interrupt) and run this cell whenever you push new backend commits to GitHub — pulls latest code and restarts the server without reinstalling dependencies.
-""")
-})
-
-# Cell 14: Step 7 Code
-c14_code = """import os, glob, shutil, subprocess, time
+    step7_code = _render(
+        '''import os, sys, glob, json, shutil, subprocess, time
 from pyngrok import ngrok, conf
 
-dest_dir = "/kaggle/working/vocaly"
+WORK_DIR = "__WORK_DIR__"
+dest_dir = "__DEST_DIR__"
 backend_dir = os.path.join(dest_dir, "backend")
 tts_out = os.path.join(backend_dir, "tts_output")
+lux_dir = os.path.join(WORK_DIR, "LuxTTS")
 
 print("🛑 Stopping running server...")
 os.system("pkill -9 -f 'main.py' 2>/dev/null")
 os.system("pkill -9 -f 'uvicorn' 2>/dev/null")
 time.sleep(1)
 
-def _get_secret(name, default=""):
-    val = os.environ.get(name, "").strip()
-    if val:
-        return val
-    try:
-        from kaggle_secrets import UserSecretsClient
-        _cl = UserSecretsClient()
-        try:
-            _b = _cl.get_secret("VOCALYX_ENV")
-            if _b:
-                for raw_line in _b.splitlines():
-                    ln = raw_line.strip()
-                    if ln and not ln.startswith("#") and "=" in ln:
-                        k, v = ln.split("=", 1)
-                        k = k.strip()
-                        v = v.strip().strip('"').strip("'")
-                        if k and v and not os.environ.get(k):
-                            os.environ[k] = v
-        except Exception:
-            pass
-        val = os.environ.get(name, "").strip() or (_cl.get_secret(name) or "").strip()
-        if val:
-            os.environ[name] = val
-            return val
-    except Exception:
-        pass
-    return default
-
+__SECRET_HELPER__
 
 branch = _get_secret("GITHUB_BRANCH", "main")
-github_repo = _get_secret("GITHUB_REPO", "ebe-d/vocalyx").replace("https://github.com/", "").strip("/")
+github_repo = _get_secret("GITHUB_REPO", "__DEFAULT_REPO__").replace("https://github.com/", "").strip("/")
 github_token = _get_secret("GITHUB_TOKEN", "")
 if github_token:
     subprocess.run(["git", "-C", dest_dir, "remote", "set-url", "origin", f"https://x-access-token:{github_token}@github.com/{github_repo}.git"], check=True)
@@ -578,7 +543,8 @@ except Exception:
 
 token = _get_secret("NGROK_AUTH_TOKEN", "")
 if not token:
-    raise RuntimeError("NGROK_AUTH_TOKEN missing! Set it in Kaggle Secrets.")
+    diag = _SECRET_DIAGNOSTICS.get("NGROK_AUTH_TOKEN", "")
+    raise RuntimeError(f"NGROK_AUTH_TOKEN missing! ({diag}) __SECRETS_UI__.")
 conf.get_default().auth_token = token
 try:
     ngrok.set_auth_token(token)
@@ -590,7 +556,7 @@ public_url = str(tunnel.public_url).rstrip("/")
 os.environ["PUBLIC_BASE_URL"] = public_url
 
 print("=" * 65)
-print("♻️ VOCALYX HOT-RELOADED & LIVE!")
+print("♻️ VOCALYX HOT-RELOADED & LIVE (__PLATFORM_NAME__)!")
 print(f"🌐 PUBLIC BASE URL: {public_url}")
 print(f"📞 TWILIO WEBHOOK URL: {public_url}/api/twilio/voice")
 print("=" * 65)
@@ -600,11 +566,11 @@ env_vars = dict(
     PUBLIC_BASE_URL=public_url,
     PORT="8000",
     PYTHONHASHSEED="0",
-    PYTHONPATH="/kaggle/working/vocaly:/kaggle/working/vocaly/backend:/kaggle/working/LuxTTS:/kaggle/working"
+    PYTHONPATH=f"{dest_dir}:{backend_dir}:{lux_dir}:{WORK_DIR}"
 )
 
 proc = subprocess.Popen(
-    ["python", "-u", "main.py"],
+    [sys.executable, "-u", "main.py"],
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     text=True,
@@ -621,46 +587,55 @@ except KeyboardInterrupt:
     print("Shutting down server...")
     proc.terminate()
     ngrok.kill()
-"""
-cells.append({
-    "cell_type": "code",
-    "execution_count": None,
-    "metadata": {},
-    "outputs": [],
-    "source": to_lines(c14_code)
-})
+''',
+        cfg,
+    )
 
-nb_data = {
-    "cells": cells,
-    "metadata": {
-        "accelerator": "GPU",
-        "colab": {
-            "gpuType": "T4",
-            "provenance": []
-        },
-        "kernelspec": {
-            "display_name": "Python 3",
-            "language": "python",
-            "name": "python3"
-        },
-        "language_info": {
-            "codemirror_mode": {
-                "name": "ipython",
-                "version": 3
+    cells = [
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines(header_md)},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines("## Step 1: Verify Dedicated GPU Accelerator")},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines("# Check active GPU accelerator\n!nvidia-smi")},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines("## Step 2: Install LuxTTS, F5-TTS & Vocalyx Dependencies\nClones LuxTTS and installs diffusion vocoders, F5-TTS, Edge-TTS, and FastAPI dependencies.")},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines(step2_code)},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines(_render("## Step 3: Sync Latest Code & Voice Assets from GitHub\nClones (or hard-pulls) the latest Vocalyx repository from GitHub directly into `__DEST_DIR__`__ZIP_FALLBACK_NOTE__.", cfg))},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines(step3_code)},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines("## Step 4: Load Ngrok Tunnel Token (All App API Keys Are Set in Frontend)")},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines(step4_code)},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines("## Step 5: Pre-Warm Cloned Voice on Dedicated GPU (F5-TTS / LuxTTS)\nLoads active TTS engine into GPU VRAM and synthesizes the zero-latency cloned voice telephony files (`prewarmed_greeting.wav`, `prewarmed_reprompt.wav`, `prewarmed_goodbye.wav`).")},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines(step5_code)},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines("## Step 6: Connect Ngrok & Launch Live Vocalyx Server\nStarts the public ngrok tunnel on port 8000 and launches the live FastAPI server with real-time logging.")},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines(step6_code)},
+        {"cell_type": "markdown", "metadata": {}, "source": to_lines("## Step 7: 5-Second Hot Reload & Restart (After `git push`)\nStop Step 6 (Interrupt) and run this cell whenever you push new backend commits to GitHub — pulls latest code and restarts the server without reinstalling dependencies.")},
+        {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": to_lines(step7_code)},
+    ]
+
+    return {
+        "cells": cells,
+        "metadata": {
+            "accelerator": "GPU",
+            "colab": {"gpuType": "T4", "provenance": []},
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "language_info": {
+                "codemirror_mode": {"name": "ipython", "version": 3},
+                "file_extension": ".py",
+                "mimetype": "text/x-python",
+                "name": "python",
+                "nbconvert_exporter": "python",
+                "pygments_lexer": "ipython3",
+                "version": "3.10.12",
             },
-            "file_extension": ".py",
-            "mimetype": "text/x-python",
-            "name": "python",
-            "nbconvert_exporter": "python",
-            "pygments_lexer": "ipython3",
-            "version": "3.10.12"
-        }
-    },
-    "nbformat": 4,
-    "nbformat_minor": 0
-}
+        },
+        "nbformat": 4,
+        "nbformat_minor": 0,
+    }
 
-with open("vocalyx_kaggle.ipynb", "w") as f:
-    json.dump(nb_data, f, indent=1)
 
-print("Generated Git-synced vocalyx_kaggle.ipynb successfully!")
+if __name__ == "__main__":
+    targets = [
+        ("colab", "vocalyx_colab.ipynb"),
+        ("kaggle", "vocalyx_kaggle.ipynb"),
+    ]
+    for platform, out_path in targets:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(build_notebook(platform), f, indent=1)
+        print(f"Generated {out_path} ({platform})")
