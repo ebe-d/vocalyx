@@ -147,6 +147,11 @@ class ScriptCreate(BaseModel):
     content: str
 
 
+class ScriptUpdate(BaseModel):
+    title: Optional[str] = None
+    content: Optional[str] = None
+
+
 class ChatRequest(BaseModel):
     message: str
     contact_id: Optional[int] = None
@@ -154,6 +159,7 @@ class ChatRequest(BaseModel):
     voice_id: Optional[int] = None
     conversation_history: Optional[List[dict]] = None
     script_id: Optional[int] = None
+    script_text: Optional[str] = None
     call_context: Optional[str] = None
     language: Optional[str] = "en-US"
 
@@ -187,6 +193,7 @@ class TwilioCallRequest(BaseModel):
     voice_id: Optional[int] = None
     language: Optional[str] = None
     script_id: Optional[int] = None
+    script_text: Optional[str] = None
     call_context: Optional[str] = None
 
 
@@ -360,6 +367,21 @@ def list_scripts(db: Session = Depends(get_db)):
     return [{"id": s.id, "title": s.title, "content": s.content} for s in scripts]
 
 
+@app.patch("/api/scripts/{script_id}")
+def update_script(script_id: int, update: ScriptUpdate, db: Session = Depends(get_db)):
+    script = db.query(models.Script).filter(models.Script.id == script_id).first()
+    if not script:
+        raise HTTPException(status_code=404, detail="Script not found")
+    if update.title is not None and update.title.strip():
+        script.title = update.title.strip()
+    if update.content is not None:
+        script.content = update.content
+    db.commit()
+    db.refresh(script)
+    _COMPOSED_PROMPT_CACHE.clear()
+    return {"id": script.id, "title": script.title, "content": script.content}
+
+
 @app.delete("/api/scripts/{script_id}")
 def delete_script(script_id: int, db: Session = Depends(get_db)):
     script = db.query(models.Script).filter(models.Script.id == script_id).first()
@@ -367,6 +389,7 @@ def delete_script(script_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Script not found")
     db.delete(script)
     db.commit()
+    _COMPOSED_PROMPT_CACHE.clear()
     return {"message": "Script deleted"}
 
 
@@ -454,16 +477,12 @@ async def chat(request: ChatRequest, db: Session = Depends(get_db)):
 
     from backend import llm_engine
 
-    context_parts = []
-    if request.script_id:
-        script = db.query(models.Script).filter(models.Script.id == request.script_id).first()
-        if script and script.content:
-            context_parts.append(f"[Call Script: {script.title}]\n{script.content.strip()}")
-    if request.call_context and request.call_context.strip():
-        ctx_txt = request.call_context.strip()
-        if not context_parts or ctx_txt not in context_parts[0]:
-            context_parts.append(f"[Caller Status & Live Context]\n{ctx_txt}")
-    script_content = "\n\n".join(context_parts) if context_parts else None
+    script_content = _compose_script_and_context(
+        db,
+        request.script_id,
+        request.call_context,
+        request.script_text,
+    )
 
     target_lang = request.language or contact_memory.get("preferred_language") or "en-US"
 
@@ -580,21 +599,52 @@ def _build_greeting_text(persona_name: str = "Alex", contact_name: str = "there"
     )
 
 
-def _compose_script_and_context(db: Session, script_id_val, raw_call_context: Optional[str]) -> Optional[str]:
-    """Compose canonical script + caller context string used identically across prewarm, dial, and webhooks."""
+_COMPOSED_PROMPT_CACHE = {}
+
+
+def _compose_script_and_context(
+    db: Session,
+    script_id_val,
+    raw_call_context: Optional[str],
+    raw_script_text: Optional[str] = None,
+) -> Optional[str]:
+    """Compose & cache canonical script + caller context so live turns incur zero extra overhead."""
+    clean_script_txt = (raw_script_text or "").strip()
+    ctx_clean = (raw_call_context or "").strip()
+    cache_key = (str(script_id_val or ""), clean_script_txt, ctx_clean)
+    if cache_key in _COMPOSED_PROMPT_CACHE:
+        return _COMPOSED_PROMPT_CACHE[cache_key]
+
     parts = []
-    if script_id_val:
+    if clean_script_txt:
+        title = "Custom Script"
+        if script_id_val:
+            try:
+                s_obj = db.query(models.Script).filter(models.Script.id == int(script_id_val)).first()
+                if s_obj and s_obj.title:
+                    title = s_obj.title
+            except Exception:
+                pass
+        parts.append(f"[Call Script: {title}]\n{clean_script_txt}")
+    elif script_id_val:
         try:
             s_obj = db.query(models.Script).filter(models.Script.id == int(script_id_val)).first()
             if s_obj and s_obj.content:
                 parts.append(f"[Call Script: {s_obj.title}]\n{s_obj.content.strip()}")
         except Exception:
             pass
-    ctx_clean = (raw_call_context or "").strip()
     if ctx_clean:
         if not parts or ctx_clean not in parts[0]:
             parts.append(f"[Caller Status & Live Context]\n{ctx_clean}")
-    return "\n\n".join(parts) if parts else None
+
+    composed = "\n\n".join(parts) if parts else None
+    if composed:
+        from backend import llm_engine
+        llm_engine._sanitize_script_content(composed)
+    if len(_COMPOSED_PROMPT_CACHE) > 64:
+        _COMPOSED_PROMPT_CACHE.clear()
+    _COMPOSED_PROMPT_CACHE[cache_key] = composed
+    return composed
 
 
 def _sync_active_voice_audio(audio_path: Optional[str]):
@@ -665,6 +715,7 @@ async def post_tts_prewarm(request: Request, db: Session = Depends(get_db)):
     req_contact_name = request.query_params.get("contact_name")
     req_mode = request.query_params.get("mode") or "outbound"
     req_script_id = request.query_params.get("script_id")
+    req_script_text = ""
     req_call_context = ""
     try:
         body = await request.json()
@@ -676,6 +727,7 @@ async def post_tts_prewarm(request: Request, db: Session = Depends(get_db)):
             req_contact_name = req_contact_name or body.get("contact_name")
             req_mode = body.get("mode") or req_mode
             req_script_id = req_script_id or body.get("script_id")
+            req_script_text = (body.get("script_text") or "").strip()
             req_call_context = (body.get("call_context") or "").strip()
     except Exception:
         pass
@@ -719,7 +771,7 @@ async def post_tts_prewarm(request: Request, db: Session = Depends(get_db)):
         selected_voice if req_lang not in ("kn-IN", "kn", "hi-IN", "hi") else None,
         active_engine,
     )
-    combined_ctx = _compose_script_and_context(db, req_script_id, req_call_context)
+    combined_ctx = _compose_script_and_context(db, req_script_id, req_call_context, req_script_text)
 
     custom_greeting = None
     if combined_ctx:
@@ -1105,6 +1157,7 @@ def _update_post_call_records(
 
                 recent_entries = (prev_entries + [new_entry])[-3:]
                 s_obj.content = f"{base_part}\n\n{_SCRIPT_LOG_MARKER}\n" + "\n".join(recent_entries)
+                _COMPOSED_PROMPT_CACHE.clear()
                 updated_script = {"id": s_obj.id, "title": s_obj.title, "content": s_obj.content}
                 print(f"[Script Auto-Update] Updated script #{s_obj.id} ('{s_obj.title}') after call with {cname}.")
         except Exception as _su_err:
@@ -1698,7 +1751,12 @@ def initiate_phone_call(call_req: TwilioCallRequest, request: Request, db: Sessi
         eff_engine,
     )
 
-    combined_call_context = _compose_script_and_context(db, call_req.script_id, call_req.call_context)
+    combined_call_context = _compose_script_and_context(
+        db,
+        call_req.script_id,
+        call_req.call_context,
+        call_req.script_text,
+    )
 
     try:
         res = twilio_service.make_outbound_call(

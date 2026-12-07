@@ -2,8 +2,10 @@
 LLM engine using the Groq API (moonshotai/kimi-k2-instruct).
 Provides conversational responses and post-call analysis.
 """
+import functools
 import json
 import os
+import re
 from typing import Optional
 
 from groq import Groq
@@ -141,6 +143,16 @@ _LANGUAGE_NAMES = {
 }
 
 
+@functools.lru_cache(maxsize=64)
+def _sanitize_script_content(raw_text: str) -> str:
+    """Pre-strip template placeholders once and cache for zero-latency live turns."""
+    clean = re.sub(r'\[[^\]]{1,40}\]', '', raw_text)
+    clean = re.sub(r'<[^>]{1,40}>', '', clean)
+    clean = re.sub(r'\{[^}]{1,40}\}', '', clean)
+    clean = re.sub(r'\b(?:[Xx][Yy][Zz]|[Xx]{3,}|[Aa][Bb][Cc]\s+Company)\b', '', clean)
+    return re.sub(r'\s{2,}', ' ', clean).strip()
+
+
 def get_chat_response(
     user_message: str,
     rag_context: str = "",
@@ -208,13 +220,7 @@ def get_chat_response(
 
     # Active call script & live caller status/context (highest operational priority)
     if script_content and script_content.strip():
-        # Strip explicit placeholder tokens from the script before injecting (prevents TTS reading [Name], XYZ etc.)
-        import re as _re
-        clean_script = _re.sub(r'\[[^\]]{1,40}\]', '', script_content)
-        clean_script = _re.sub(r'<[^>]{1,40}>', '', clean_script)
-        clean_script = _re.sub(r'\{[^}]{1,40}\}', '', clean_script)
-        clean_script = _re.sub(r'\b(?:[Xx][Yy][Zz]|[Xx]{3,}|[Aa][Bb][Cc]\s+Company)\b', '', clean_script)
-        clean_script = _re.sub(r'\s{2,}', ' ', clean_script).strip()
+        clean_script = _sanitize_script_content(script_content)
         system_parts.append(
             "\nMANDATORY CALL SCRIPT & CALLER CONTEXT — You MUST follow the context, caller's previous position/status, and script steps below on every turn. "
             "Check the conversation history carefully so you advance cleanly and NEVER restart the script, re-greet, or repeat an earlier step or question already asked in this call. "

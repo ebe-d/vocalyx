@@ -286,16 +286,25 @@
               </div>
             </div>
 
-            <!-- Real Phone Call Context / Previous Status & Script -->
-            <div class="form-group" style="margin-bottom: 14px; padding: 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px;">
+            <!-- Separate Box 1: Phone Call Script -->
+            <div class="form-group" style="margin-bottom: 10px; padding: 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:6px; flex-wrap:wrap;">
+                <label for="phone-script-select" style="margin:0; font-size:0.8rem; font-weight:700;">Call Script</label>
+                <span class="badge badge-grey" id="phone-script-badge" style="font-size:0.65rem;">Optional</span>
+              </div>
+              <select id="phone-script-select" class="form-select" style="font-size:0.8rem; width:100%; margin-bottom:8px;">
+                <option value="">— No script (custom / free-form) —</option>
+              </select>
+              <textarea id="phone-script-text" class="form-input" rows="4" style="font-size:0.78rem; line-height:1.4; resize:vertical; font-family:inherit;" placeholder="Select a saved script above or write custom script steps here before calling."></textarea>
+            </div>
+
+            <!-- Separate Box 2: Phone Call Context & Caller Status -->
+            <div class="form-group" style="margin-bottom: 10px; padding: 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:6px; flex-wrap:wrap;">
                 <label for="phone-call-context" style="margin:0; font-size:0.8rem; font-weight:700;">Call Context &amp; Caller Status</label>
                 <span class="badge badge-grey" id="phone-ctx-badge" style="font-size:0.65rem;">Editable</span>
               </div>
-              <select id="phone-script-select" class="form-select" style="font-size:0.8rem; width:100%; margin-bottom:8px;">
-                <option value="">— Load saved script (optional) —</option>
-              </select>
-              <textarea id="phone-call-context" class="form-input" rows="4" style="font-size:0.78rem; line-height:1.4; resize:vertical; font-family:inherit;" placeholder="Auto-fills caller's previous position/status, last call summary, notes, and commitments. Add, edit, or delete anything — the live call will follow it!"></textarea>
+              <textarea id="phone-call-context" class="form-input" rows="3" style="font-size:0.78rem; line-height:1.4; resize:vertical; font-family:inherit;" placeholder="Auto-fills caller's previous position/status, last call summary, notes, and commitments."></textarea>
               <div style="display:flex; gap:6px; margin-top:6px; flex-wrap:wrap;">
                 <button type="button" class="btn btn-outline btn-sm" id="btn-phone-ctx-reset" style="font-size:0.7rem; padding:4px 8px;" title="Reload latest contact status and last call">
                   ↺ Contact Status
@@ -308,6 +317,10 @@
                 </button>
               </div>
             </div>
+
+            <button type="button" class="btn btn-dark btn-sm" id="btn-phone-save-apply" style="width:100%; margin-bottom: 10px; justify-content:center; padding:8px 12px; font-size:0.78rem;">
+              <i data-lucide="save"></i> <span id="btn-phone-save-apply-label">Save &amp; Apply Script &amp; Context</span>
+            </button>
 
             <button class="btn btn-lime btn-lg" id="btn-dial-twilio" disabled title="Click Re-Warm Voice first before dialing" style="width:100%; margin-bottom: 16px; justify-content:center;">
               <i data-lucide="phone-outgoing"></i> Call Real Phone
@@ -577,18 +590,38 @@
                 </div>
               </div>
 
-              <!-- Call Script & Context Selection for Simulator -->
+              <!-- Separate Box 1: Simulator Call Script -->
               <div class="form-group" style="margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border);">
                 <label for="sim-script-select" style="display:flex; justify-content:space-between; align-items:center; font-size: 0.8rem; font-weight: 700; margin-bottom: 6px;">
-                  <span>Active Script &amp; Context</span>
+                  <span>Call Script</span>
                   <span class="badge badge-grey" id="sim-script-badge" style="font-size:0.65rem;">Optional</span>
                 </label>
                 <select id="sim-script-select" class="form-select" style="font-size: 0.85rem; width: 100%; margin-bottom: 8px;">
-                  <option value="">— No script (free-form conversation) —</option>
+                  <option value="">— No script (custom / free-form) —</option>
                 </select>
-                <textarea id="sim-call-context" class="form-input" rows="3" style="font-size:0.76rem; line-height:1.35; resize:vertical; font-family:inherit;" placeholder="Shows active script / caller status here. Edit, add, or remove instructions anytime during the call."></textarea>
+                <textarea id="sim-script-text" class="form-input" rows="4" style="font-size:0.76rem; line-height:1.35; resize:vertical; font-family:inherit;" placeholder="Select a saved script above or write custom script steps here before starting the call."></textarea>
+              </div>
+
+              <!-- Separate Box 2: Simulator Call Context & Caller Status -->
+              <div class="form-group" style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);">
+                <label for="sim-call-context" style="display:flex; justify-content:space-between; align-items:center; font-size: 0.8rem; font-weight: 700; margin-bottom: 6px;">
+                  <span>Call Context &amp; Caller Status</span>
+                  <span class="badge badge-grey" id="sim-ctx-badge" style="font-size:0.65rem;">Editable</span>
+                </label>
+                <textarea id="sim-call-context" class="form-input" rows="3" style="font-size:0.76rem; line-height:1.35; resize:vertical; font-family:inherit;" placeholder="Auto-fills caller status, previous topics, and notes. Edit before clicking Save &amp; Apply."></textarea>
+                <div style="display:flex; gap:6px; margin-top:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-sim-ctx-reset" style="font-size:0.7rem; padding:4px 8px;" title="Reload latest contact status and last call">
+                    ↺ Contact Status
+                  </button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-sim-ctx-clear" style="font-size:0.7rem; padding:4px 8px; margin-left:auto;" title="Clear context box">
+                    Clear
+                  </button>
+                </div>
+                <button type="button" class="btn btn-dark btn-sm" id="btn-sim-save-apply" style="width:100%; margin-top:8px; justify-content:center; padding:8px 12px; font-size:0.78rem;">
+                  <i data-lucide="save"></i> <span id="btn-sim-save-apply-label">Save &amp; Apply Script &amp; Context</span>
+                </button>
                 <div style="font-size:0.7rem; color:var(--text-muted); margin-top:4px;">
-                  Guides the AI representative step-by-step during simulated calls.
+                  Pre-computes script &amp; context before the call so live responses stay fast, and locks both while on a call.
                 </div>
               </div>
             </div>

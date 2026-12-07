@@ -45,6 +45,7 @@ const api = {
   getContacts:    ()     => api.get('/api/contacts'),
   getScripts:     ()     => api.get('/api/scripts'),
   createScript:   (d)    => api.post('/api/scripts', d),
+  updateScript:   (id, d)=> api.patch(`/api/scripts/${id}`, d),
   deleteScript:   (id)   => api.delete(`/api/scripts/${id}`),
   updateContact:  (id, d)=> api.patch(`/api/contacts/${id}`, d),
   getDashboardStats:()   => api.get('/api/dashboard/stats'),
@@ -82,6 +83,7 @@ const api = {
     if (opts.contact_name) payload.contact_name = opts.contact_name;
     if (opts.mode) payload.mode = opts.mode;
     if (opts.script_id) payload.script_id = parseInt(opts.script_id, 10);
+    if (opts.script_text) payload.script_text = opts.script_text;
     if (opts.call_context) payload.call_context = opts.call_context;
     return api._fetch('POST', '/api/tts/prewarm', payload, false, 120000);
   },
@@ -878,27 +880,35 @@ const ui = {
       console.warn('[RefreshAfterCall]', e);
     }
 
-    // Refresh active context / script textareas so the very next call starts with updated memory & script log
+    // Refresh active Script and Context textareas separately so next call starts with updated memory & script log
     const simCid = simulator.getActiveContactId();
     const simSid = document.getElementById('sim-script-select')?.value || '';
+    const simScriptTxt = document.getElementById('sim-script-text');
+    if (simScriptTxt && simSid) {
+      const s = (state.scripts || []).find(x => String(x.id) === String(simSid));
+      if (s) simScriptTxt.value = s.content || '';
+    }
     const simCtx = document.getElementById('sim-call-context');
     if (simCtx) {
       simCtx.value = simCid ? ui.buildContactContextText(simCid) : '';
-      if (simSid) applyScriptIntoTextarea(simCtx, simSid);
     }
     const phoneCid = document.getElementById('phone-contact-select')?.value || '';
     const phoneSid = document.getElementById('phone-script-select')?.value || '';
+    const phoneScriptTxt = document.getElementById('phone-script-text');
+    if (phoneScriptTxt && phoneSid) {
+      const s = (state.scripts || []).find(x => String(x.id) === String(phoneSid));
+      if (s) phoneScriptTxt.value = s.content || '';
+    }
     const phoneCtx = document.getElementById('phone-call-context');
     if (phoneCtx) {
       phoneCtx.value = phoneCid ? ui.buildContactContextText(phoneCid) : '';
-      if (phoneSid) applyScriptIntoTextarea(phoneCtx, phoneSid);
     }
 
     if (typeof simPrewarm !== 'undefined') {
-      simPrewarm.invalidate('Call finished — script & status updated. Click Re-Warm before next call.');
+      simPrewarm.invalidate('Call finished — click Save & Apply before next call.');
     }
     if (typeof voicePrewarmManager !== 'undefined') {
-      voicePrewarmManager.invalidate('Call finished — script & status updated. Click Re-Warm before dialing.');
+      voicePrewarmManager.invalidate('Call finished — click Save & Apply before dialing.');
     }
   },
 
@@ -1016,6 +1026,7 @@ const simulator = {
 
     document.getElementById('btn-start-call').disabled = true;
     document.getElementById('btn-end-call').disabled   = false;
+    if (typeof setCallSetupLocked === 'function') setCallSetupLocked('sim', true);
     document.getElementById('call-timer-wrap').style.display = 'block';
     document.getElementById('conversation-log').innerHTML = '';
     document.getElementById('stt-preview').innerHTML = '<span class="stt-placeholder">Listening for speech…</span>';
@@ -1142,6 +1153,8 @@ const simulator = {
     } finally {
       simulator.setMicState('idle');
       simulator.setPipelineStatus('ready');
+      if (typeof setCallSetupLocked === 'function') setCallSetupLocked('sim', false);
+      if (typeof simPrewarm !== 'undefined') simPrewarm.syncUi();
     }
   },
 
@@ -1215,6 +1228,7 @@ const simulator = {
       const activeVoiceId = simSel?.selectedOptions?.[0]?.dataset?.voiceId || null;
       const simScriptSel = document.getElementById('sim-script-select');
       const activeScriptId = simScriptSel?.value ? parseInt(simScriptSel.value) : null;
+      const simScriptText = document.getElementById('sim-script-text')?.value?.trim() || null;
       const simContextText = document.getElementById('sim-call-context')?.value?.trim() || null;
       const simLang = state.selectedLanguage || document.getElementById('sim-language')?.value || 'en-US';
 
@@ -1225,6 +1239,7 @@ const simulator = {
         voice_id: activeVoiceId ? parseInt(activeVoiceId) : null,
         conversation_history: state.transcript,
         script_id: activeScriptId,
+        script_text: simScriptText,
         call_context: simContextText,
         language: simLang,
       });
@@ -2686,12 +2701,13 @@ const twilioManager = {
     const voiceId = phoneSel?.selectedOptions?.[0]?.dataset?.voiceId || null;
     const callLang = document.getElementById('phone-call-language')?.value || state.selectedLanguage || 'en-US';
     const phoneScriptVal = document.getElementById('phone-script-select')?.value || '';
+    const phoneScriptTextVal = document.getElementById('phone-script-text')?.value?.trim() || '';
     const phoneContextVal = document.getElementById('phone-call-context')?.value?.trim() || '';
 
     if (typeof voicePrewarmManager !== 'undefined' && !voicePrewarmManager.isWarmedForCurrent()) {
       voicePrewarmManager.invalidate();
-      toast.error('Mandatory: Click "Re-Warm Voice" above before calling a real phone.');
-      document.getElementById('btn-prewarm-voice')?.focus();
+      toast.error('Click "Save & Apply Script & Context" (or Re-Warm Voice) first before calling.');
+      document.getElementById('btn-phone-save-apply')?.focus();
       return;
     }
 
@@ -2706,6 +2722,7 @@ const twilioManager = {
         voice_id: voiceId ? parseInt(voiceId) : null,
         language: callLang,
         script_id: phoneScriptVal ? parseInt(phoneScriptVal, 10) : null,
+        script_text: phoneScriptTextVal || null,
         call_context: phoneContextVal || null,
       });
 
@@ -2727,6 +2744,7 @@ const twilioManager = {
       startTime: Date.now(),
       status: 'initiated',
     };
+    if (typeof setCallSetupLocked === 'function') setCallSetupLocked('phone', true);
 
     const box          = document.getElementById('twilio-in-call-box');
     const statusEl     = document.getElementById('twilio-active-status');
@@ -2856,6 +2874,8 @@ const twilioManager = {
       state.twilioTimerInterval = null;
     }
     state.activeTwilioCall = null;
+    if (typeof setCallSetupLocked === 'function') setCallSetupLocked('phone', false);
+    if (typeof voicePrewarmManager !== 'undefined') voicePrewarmManager.syncUi();
     const box = document.getElementById('twilio-in-call-box');
     if (box) box.style.display = 'none';
     const streamStatus = document.getElementById('phone-stream-status');
@@ -3179,8 +3199,9 @@ const voicePrewarmManager = {
   getSignature() {
     const ctx = this.getSelectedContext();
     const scriptId = document.getElementById('phone-script-select')?.value || '';
+    const scriptTxt = (document.getElementById('phone-script-text')?.value || '').trim().replace(/\s+/g, ' ');
     const ctxText = (document.getElementById('phone-call-context')?.value || '').trim().replace(/\s+/g, ' ');
-    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|outbound|${scriptId}|${ctxText}`;
+    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|outbound|${scriptId}|${scriptTxt}|${ctxText}`;
   },
 
   isWarmedForCurrent() {
@@ -3205,11 +3226,13 @@ const voicePrewarmManager = {
     const hint = document.getElementById('voice-prewarm-hint');
     const dialBtn = document.getElementById('btn-dial-twilio');
 
-    if (dialBtn && !state.twilioCallActive) {
-      dialBtn.disabled = !warmed;
-      dialBtn.title = warmed
-        ? `Ready to call as ${persona}`
-        : `Click Re-Warm Voice first to prepare ${persona} before dialing`;
+    if (dialBtn) {
+      dialBtn.disabled = Boolean(state.activeTwilioCall) || !warmed;
+      dialBtn.title = state.activeTwilioCall
+        ? 'Call currently in progress'
+        : warmed
+          ? `Ready to call as ${persona}`
+          : `Click Save & Apply (or Re-Warm Voice) first to prepare ${persona} before dialing`;
     }
     if (badge) {
       badge.className = warmed ? 'badge badge-lime' : 'badge badge-yellow';
@@ -3314,6 +3337,7 @@ const voicePrewarmManager = {
         contact_name: ctx.contactName || null,
         mode: 'outbound',
         script_id: document.getElementById('phone-script-select')?.value || null,
+        script_text: document.getElementById('phone-script-text')?.value?.trim() || null,
         call_context: document.getElementById('phone-call-context')?.value?.trim() || null,
       });
       if (res && res.ready) {
@@ -3427,8 +3451,9 @@ const simPrewarm = {
   getSignature() {
     const ctx = this.getSelectedContext();
     const scriptId = document.getElementById('sim-script-select')?.value || '';
+    const scriptTxt = (document.getElementById('sim-script-text')?.value || '').trim().replace(/\s+/g, ' ');
     const ctxText = (document.getElementById('sim-call-context')?.value || '').trim().replace(/\s+/g, ' ');
-    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|${ctx.mode}|${scriptId}|${ctxText}`;
+    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|${ctx.mode}|${scriptId}|${scriptTxt}|${ctxText}`;
   },
 
   isWarmedForCurrent() {
@@ -3530,6 +3555,7 @@ const simPrewarm = {
         contact_name: ctx.contactName || null,
         mode: ctx.mode || 'outbound',
         script_id: document.getElementById('sim-script-select')?.value || null,
+        script_text: document.getElementById('sim-script-text')?.value?.trim() || null,
         call_context: document.getElementById('sim-call-context')?.value?.trim() || null,
       });
       if (res && res.ready) {
@@ -3886,18 +3912,131 @@ function bindEvents() {
     syncTelephonyEngine(e.target.value);
   });
 
-  const applyScriptIntoTextarea = (textareaEl, scriptId) => {
+  const CALL_SETUP_DOM = {
+    sim: {
+      selectId: 'sim-script-select',
+      scriptTextId: 'sim-script-text',
+      ctxId: 'sim-call-context',
+      scriptBadgeId: 'sim-script-badge',
+      ctxBadgeId: 'sim-ctx-badge',
+      saveBtnId: 'btn-sim-save-apply',
+      saveLabelId: 'btn-sim-save-apply-label',
+      resetBtnId: 'btn-sim-ctx-reset',
+      saveNotesBtnId: null,
+      clearBtnId: 'btn-sim-ctx-clear',
+      prewarmBtnId: 'btn-sim-prewarm',
+      callBtnId: 'btn-start-call',
+    },
+    phone: {
+      selectId: 'phone-script-select',
+      scriptTextId: 'phone-script-text',
+      ctxId: 'phone-call-context',
+      scriptBadgeId: 'phone-script-badge',
+      ctxBadgeId: 'phone-ctx-badge',
+      saveBtnId: 'btn-phone-save-apply',
+      saveLabelId: 'btn-phone-save-apply-label',
+      resetBtnId: 'btn-phone-ctx-reset',
+      saveNotesBtnId: 'btn-phone-ctx-save',
+      clearBtnId: 'btn-phone-ctx-clear',
+      prewarmBtnId: 'btn-prewarm-voice',
+      callBtnId: 'btn-dial-twilio',
+    },
+  };
+
+  const setSetupBadge = (badgeId, cls, text) => {
+    const el = document.getElementById(badgeId);
+    if (!el) return;
+    el.className = `badge ${cls}`;
+    el.textContent = text;
+  };
+
+  window.setCallSetupLocked = (mode, locked) => {
+    const cfg = CALL_SETUP_DOM[mode];
+    if (!cfg) return;
+    [
+      cfg.selectId,
+      cfg.scriptTextId,
+      cfg.ctxId,
+      cfg.saveBtnId,
+      cfg.resetBtnId,
+      cfg.saveNotesBtnId,
+      cfg.clearBtnId,
+      cfg.prewarmBtnId,
+    ].forEach(id => {
+      if (!id) return;
+      const el = document.getElementById(id);
+      if (el) el.disabled = Boolean(locked);
+    });
+    if (locked) {
+      setSetupBadge(cfg.scriptBadgeId, 'badge-grey', 'Locked on Call');
+      setSetupBadge(cfg.ctxBadgeId, 'badge-grey', 'Locked on Call');
+    } else {
+      const hasScript = Boolean((document.getElementById(cfg.scriptTextId)?.value || '').trim());
+      const mgr = mode === 'sim' ? simPrewarm : voicePrewarmManager;
+      const warmed = typeof mgr !== 'undefined' && mgr.isWarmedForCurrent();
+      setSetupBadge(cfg.scriptBadgeId, warmed ? 'badge-lime' : 'badge-grey', warmed ? 'Applied' : (hasScript ? 'Script Loaded' : 'Optional'));
+      setSetupBadge(cfg.ctxBadgeId, warmed ? 'badge-lime' : 'badge-grey', warmed ? 'Applied' : 'Editable');
+    }
+  };
+
+  const loadScriptIntoTextarea = (textareaEl, scriptId) => {
     if (!textareaEl) return;
-    let cur = textareaEl.value || '';
-    cur = cur.replace(/\n*\[Call Script:[\s\S]*$/m, '').trim();
     if (!scriptId) {
-      textareaEl.value = cur;
+      textareaEl.value = '';
       return;
     }
     const s = (state.scripts || []).find(x => String(x.id) === String(scriptId));
-    if (!s) return;
-    const block = `[Call Script: ${s.title}]\n${(s.content || '').trim()}`;
-    textareaEl.value = cur ? `${cur}\n\n${block}` : block;
+    textareaEl.value = s ? (s.content || '') : '';
+  };
+
+  const saveAndApplyCallSetup = async (mode) => {
+    const cfg = CALL_SETUP_DOM[mode];
+    if (!cfg) return;
+    const isBusy = mode === 'sim' ? state.callActive : Boolean(state.activeTwilioCall);
+    if (isBusy) return;
+
+    const saveBtn = document.getElementById(cfg.saveBtnId);
+    const saveLbl = document.getElementById(cfg.saveLabelId);
+    const callBtn = document.getElementById(cfg.callBtnId);
+    const sid = document.getElementById(cfg.selectId)?.value || '';
+    const scriptTxt = document.getElementById(cfg.scriptTextId)?.value || '';
+    const mgr = mode === 'sim' ? simPrewarm : voicePrewarmManager;
+
+    if (saveBtn) saveBtn.disabled = true;
+    if (callBtn) callBtn.disabled = true;
+    if (saveLbl) saveLbl.textContent = 'Saving & Applying...';
+
+    try {
+      // Persist edited saved script in DB if user modified it
+      if (sid) {
+        const existing = (state.scripts || []).find(x => String(x.id) === String(sid));
+        if (existing && (existing.content || '') !== scriptTxt) {
+          const updated = await api.updateScript(sid, { content: scriptTxt });
+          if (updated) {
+            existing.content = updated.content;
+            const prevEl = document.getElementById(`script-preview-${sid}`);
+            if (prevEl) prevEl.textContent = updated.content || '';
+          }
+        }
+      }
+
+      if (typeof mgr !== 'undefined') {
+        await mgr.prewarm();
+      }
+      const applied = typeof mgr !== 'undefined' && mgr.isWarmedForCurrent();
+      setSetupBadge(cfg.scriptBadgeId, applied ? 'badge-lime' : 'badge-yellow', applied ? 'Applied' : 'Retry');
+      setSetupBadge(cfg.ctxBadgeId, applied ? 'badge-lime' : 'badge-yellow', applied ? 'Applied' : 'Retry');
+      if (applied) {
+        toast.success('Script & Context applied — ready to start call!');
+      }
+    } catch (err) {
+      toast.error(`Save & Apply failed: ${err.message}`);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+      if (saveLbl) saveLbl.textContent = 'Save & Apply Script & Context';
+      if (typeof mgr !== 'undefined') mgr.syncUi();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+    }
   };
 
   document.getElementById('phone-contact-select')?.addEventListener('change', (e) => {
@@ -3909,37 +4048,40 @@ function bindEvents() {
     }
     const ctxBox = document.getElementById('phone-call-context');
     if (ctxBox) {
-      const statusText = cid ? ui.buildContactContextText(cid) : '';
-      const scriptId = document.getElementById('phone-script-select')?.value || '';
-      ctxBox.value = statusText;
-      if (scriptId) applyScriptIntoTextarea(ctxBox, scriptId);
+      ctxBox.value = cid ? ui.buildContactContextText(cid) : '';
     }
+    setSetupBadge('phone-ctx-badge', 'badge-yellow', 'Unsaved');
     if (typeof voicePrewarmManager !== 'undefined') {
-      voicePrewarmManager.invalidate('Contact changed — click Re-Warm before dialing.');
+      voicePrewarmManager.invalidate('Contact changed — click Save & Apply before dialing.');
     }
   });
 
   document.getElementById('phone-script-select')?.addEventListener('change', (e) => {
     const sid = e.target.value;
-    const ctxBox = document.getElementById('phone-call-context');
-    applyScriptIntoTextarea(ctxBox, sid);
-    const badge = document.getElementById('phone-ctx-badge');
-    if (badge) {
-      badge.className = sid ? 'badge badge-lime' : 'badge badge-grey';
-      badge.textContent = sid ? 'Script + Context' : 'Editable';
-    }
-    if (sid) toast.info('Loaded script into Call Context — edit anything before dialing.');
-    // Script changed → greeting will be different, must Re-Warm before dialing
+    const scriptBox = document.getElementById('phone-script-text');
+    loadScriptIntoTextarea(scriptBox, sid);
+    setSetupBadge('phone-script-badge', 'badge-yellow', sid ? 'Loaded (Click Save & Apply)' : 'Unsaved');
+    if (sid) toast.info('Script loaded — review or edit it, then click Save & Apply.');
     if (typeof voicePrewarmManager !== 'undefined') {
-      voicePrewarmManager.invalidate('Script changed — click Re-Warm before dialing.');
+      voicePrewarmManager.invalidate('Script changed — click Save & Apply before dialing.');
+    }
+  });
+
+  document.getElementById('phone-script-text')?.addEventListener('input', () => {
+    setSetupBadge('phone-script-badge', 'badge-yellow', 'Unsaved');
+    if (typeof voicePrewarmManager !== 'undefined') {
+      voicePrewarmManager.invalidate('Script edited — click Save & Apply before dialing.');
     }
   });
 
   document.getElementById('phone-call-context')?.addEventListener('input', () => {
-    if (typeof voicePrewarmManager !== 'undefined' && voicePrewarmManager.isReady) {
-      voicePrewarmManager.invalidate('Context edited — click Re-Warm before dialing.');
+    setSetupBadge('phone-ctx-badge', 'badge-yellow', 'Unsaved');
+    if (typeof voicePrewarmManager !== 'undefined') {
+      voicePrewarmManager.invalidate('Context edited — click Save & Apply before dialing.');
     }
   });
+
+  document.getElementById('btn-phone-save-apply')?.addEventListener('click', () => saveAndApplyCallSetup('phone'));
 
   document.getElementById('btn-phone-ctx-reset')?.addEventListener('click', () => {
     const cid = document.getElementById('phone-contact-select')?.value || '';
@@ -3950,24 +4092,20 @@ function bindEvents() {
     }
     if (ctxBox) {
       ctxBox.value = ui.buildContactContextText(cid) || 'No previous status recorded yet.';
-      const sid = document.getElementById('phone-script-select')?.value || '';
-      if (sid) applyScriptIntoTextarea(ctxBox, sid);
+      setSetupBadge('phone-ctx-badge', 'badge-yellow', 'Unsaved');
       toast.success('Loaded latest contact status & call history.');
-      if (typeof voicePrewarmManager !== 'undefined' && voicePrewarmManager.isReady) {
-        voicePrewarmManager.invalidate('Context reset — click Re-Warm before dialing.');
+      if (typeof voicePrewarmManager !== 'undefined') {
+        voicePrewarmManager.invalidate('Context reset — click Save & Apply before dialing.');
       }
     }
   });
 
   document.getElementById('btn-phone-ctx-clear')?.addEventListener('click', () => {
     const ctxBox = document.getElementById('phone-call-context');
-    const scSel = document.getElementById('phone-script-select');
-    const badge = document.getElementById('phone-ctx-badge');
     if (ctxBox) ctxBox.value = '';
-    if (scSel) scSel.value = '';
-    if (badge) { badge.className = 'badge badge-grey'; badge.textContent = 'Editable'; }
-    if (typeof voicePrewarmManager !== 'undefined' && voicePrewarmManager.isReady) {
-      voicePrewarmManager.invalidate('Context cleared — click Re-Warm before dialing.');
+    setSetupBadge('phone-ctx-badge', 'badge-yellow', 'Unsaved');
+    if (typeof voicePrewarmManager !== 'undefined') {
+      voicePrewarmManager.invalidate('Context cleared — click Save & Apply before dialing.');
     }
   });
 
@@ -3978,9 +4116,8 @@ function bindEvents() {
       toast.info('Select a contact first to save notes.');
       return;
     }
-    const cleanNotes = txt.replace(/\n*\[Call Script:[\s\S]*$/m, '').trim();
     try {
-      const updated = await api.updateContact(cid, { notes: cleanNotes });
+      const updated = await api.updateContact(cid, { notes: txt });
       const idx = (state.contacts || []).findIndex(x => String(x.id) === String(cid));
       if (idx >= 0 && updated) state.contacts[idx] = updated;
       toast.success('Updated contact status notes!');
@@ -3991,26 +4128,58 @@ function bindEvents() {
 
   document.getElementById('sim-script-select')?.addEventListener('change', (e) => {
     const sid = e.target.value;
-    const simCtx = document.getElementById('sim-call-context');
-    applyScriptIntoTextarea(simCtx, sid);
-    const badge = document.getElementById('sim-script-badge');
-    if (badge) {
-      badge.className = sid ? 'badge badge-lime' : 'badge badge-grey';
-      badge.textContent = sid ? 'Script Active' : 'Optional';
-    }
+    const simScriptBox = document.getElementById('sim-script-text');
+    loadScriptIntoTextarea(simScriptBox, sid);
+    setSetupBadge('sim-script-badge', 'badge-yellow', sid ? 'Loaded (Click Save & Apply)' : 'Unsaved');
     if (sid) {
-      toast.info('Script loaded into Simulator Context — AI will follow these instructions.');
+      toast.info('Script loaded — review or edit it, then click Save & Apply.');
     }
     if (typeof simPrewarm !== 'undefined') {
-      simPrewarm.invalidate('Script changed — click Re-Warm before Start Call.');
+      simPrewarm.invalidate('Script changed — click Save & Apply before Start Call.');
+    }
+  });
+
+  document.getElementById('sim-script-text')?.addEventListener('input', () => {
+    setSetupBadge('sim-script-badge', 'badge-yellow', 'Unsaved');
+    if (typeof simPrewarm !== 'undefined') {
+      simPrewarm.invalidate('Script edited — click Save & Apply before Start Call.');
     }
   });
 
   document.getElementById('sim-call-context')?.addEventListener('input', () => {
-    if (typeof simPrewarm !== 'undefined' && simPrewarm.isReady) {
-      simPrewarm.invalidate('Context edited — click Re-Warm before Start Call.');
+    setSetupBadge('sim-ctx-badge', 'badge-yellow', 'Unsaved');
+    if (typeof simPrewarm !== 'undefined') {
+      simPrewarm.invalidate('Context edited — click Save & Apply before Start Call.');
     }
   });
+
+  document.getElementById('btn-sim-ctx-reset')?.addEventListener('click', () => {
+    const cid = simulator.getActiveContactId();
+    const simCtx = document.getElementById('sim-call-context');
+    if (!cid) {
+      toast.info('Select a contact first to load their saved status.');
+      return;
+    }
+    if (simCtx) {
+      simCtx.value = ui.buildContactContextText(cid) || 'No previous status recorded yet.';
+      setSetupBadge('sim-ctx-badge', 'badge-yellow', 'Unsaved');
+      toast.success('Loaded latest contact status & call history.');
+      if (typeof simPrewarm !== 'undefined') {
+        simPrewarm.invalidate('Context reset — click Save & Apply before Start Call.');
+      }
+    }
+  });
+
+  document.getElementById('btn-sim-ctx-clear')?.addEventListener('click', () => {
+    const simCtx = document.getElementById('sim-call-context');
+    if (simCtx) simCtx.value = '';
+    setSetupBadge('sim-ctx-badge', 'badge-yellow', 'Unsaved');
+    if (typeof simPrewarm !== 'undefined') {
+      simPrewarm.invalidate('Context cleared — click Save & Apply before Start Call.');
+    }
+  });
+
+  document.getElementById('btn-sim-save-apply')?.addEventListener('click', () => saveAndApplyCallSetup('sim'));
 
   // ── Simulator TTS Engine Selector ──
   document.getElementById('sim-tts-engine')?.addEventListener('change', (e) => {
@@ -4073,10 +4242,8 @@ function bindEvents() {
       }
       const simCtx = document.getElementById('sim-call-context');
       if (simCtx) {
-        const sid = document.getElementById('sim-script-select')?.value || '';
-        const statusTxt = ui.buildContactContextText(cid);
-        simCtx.value = statusTxt;
-        if (sid) applyScriptIntoTextarea(simCtx, sid);
+        simCtx.value = ui.buildContactContextText(cid);
+        setSetupBadge('sim-ctx-badge', 'badge-yellow', 'Unsaved');
       }
     }
     if (typeof simPrewarm !== 'undefined') {
