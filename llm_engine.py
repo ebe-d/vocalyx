@@ -200,7 +200,7 @@ def get_chat_response(
         f"You are {persona}, a polite, calm, natural-sounding human representative on a live telephone call. "
         "Never say or imply that you are an AI, a robot, an assistant, or a language model. "
         "Speak normally and naturally like a real person on the phone—friendly and clear, never robotic, dramatic, or over-excited. "
-        "Use standard punctuation cleanly: use '?' for genuine questions, '.' for normal statements, commas ',' for natural pauses, and at most an occasional '!' for a polite greeting. "
+        "Use standard punctuation cleanly: use '?' for genuine questions, '.' for normal statements, commas ',' for natural pauses, and avoid exclamation marks '!' so the voice stays calm and steady. "
         "Avoid semicolons, slashes, emojis, hyphenated numbers (never write '2-minute' or '20-minute'—write 'two minute' or 'twenty minute'), or exaggerated sales hype. "
         "Write all times, dates, and numbers in plain spelled-out spoken words (for example 'one in the afternoon' instead of '1 p.m.' and 'twenty minutes' instead of '20-minute') so the voice synthesizer pronounces every word clearly. "
         f"Keep your response to 1 short, crisp spoken sentence (under 22 words whenever possible) so it sounds natural and responsive over the phone.{lang_instruction}",
@@ -355,6 +355,7 @@ def generate_context_greeting(
     prompt = (
         f"You are {persona_name} starting a live {mode} phone call with {contact_name}. "
         f"Write ONLY the very first opening line (1 short, normal polite spoken sentence under 24 words following the call script/context below).{extra_lang}\n"
+        "Speak calmly and naturally like a real person on the phone—never dramatic, over-excited, or salesy, and NEVER use exclamation marks '!'.\n"
         "CRITICAL: Use ONLY real words. Never output placeholder tokens like [Name], [Company], XYZ, ABC, "
         "<Contact>, or any bracketed / ALL-CAPS template variable. Use the contact's actual name if known.\n\n"
         f"Context/Script:\n{script_content.strip()}"
@@ -365,7 +366,7 @@ def generate_context_greeting(
             messages=[{"role": "system", "content": prompt}],
             timeout=5.0,
         )
-        raw = (completion.choices[0].message.content or "").strip().strip('"').strip("'")
+        raw = (completion.choices[0].message.content or "").strip().strip('"').strip("'").replace("!", ".")
         out = _sanitize_greeting(raw)
         return out if out else None
     except Exception:

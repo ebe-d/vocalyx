@@ -636,7 +636,7 @@ def _prepare_clean_f5_reference(ref_audio: str) -> str:
 
     os.makedirs(TTS_OUTPUT_DIR, exist_ok=True)
     st = os.stat(ref_audio)
-    sig = f"v3|{os.path.abspath(ref_audio)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")
+    sig = f"v4|{os.path.abspath(ref_audio)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")
     h = hashlib.sha1(sig).hexdigest()[:12]
     trimmed_path = os.path.join(TTS_OUTPUT_DIR, f"ref_{h}.wav")
     if os.path.exists(trimmed_path) and os.path.getsize(trimmed_path) > 1000:
@@ -673,11 +673,11 @@ def _prepare_clean_f5_reference(ref_audio: str) -> str:
     except Exception:
         end_sec = min(dur, 9.5) if dur > 0 else 9.5
 
-    clip_dur = max(4.0, min(9.8, end_sec - start_sec))
+    clip_dur = max(4.0, min(9.5, end_sec - start_sec))
     try:
         subprocess.run(
             ["ffmpeg", "-y", "-ss", f"{start_sec:.3f}", "-t", f"{clip_dur:.3f}",
-             "-i", ref_audio, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", trimmed_path],
+             "-i", ref_audio, "-af", "apad=pad_dur=0.30", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", trimmed_path],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=15,
         )
         # Preserve explicit sidecar .txt only if original was NOT trimmed past a mismatch
@@ -887,13 +887,14 @@ def _normalize_for_f5tts(text: str) -> str:
     t = re.sub(r"https?://\S+", "", t)
     t = re.sub(r"[*_#`~\[\]()]", " ", t)
     t = t.replace("%", " percent").replace("&", " and ")
-    t = re.sub(r"!{2,}", "!", t)
+    t = re.sub(r"^(Hello|Hi|Hey|Good\s+(?:morning|afternoon|evening))([^!?.]{0,40})!+\s*", r"\1\2, ", t)
+    t = re.sub(r"!+", ".", t)
     t = re.sub(r"\?{2,}", "?", t)
     t = re.sub(r"\.{3,}", "...", t)
     t = re.sub(r"\s+([,?!.])", r"\1", t)
     t = re.sub(r"([,?!])(?=[^\s\"',?!.])", r"\1 ", t)
     t = re.sub(r"\s{2,}", " ", t).strip()
-    return t or "Hello!"
+    return t or "Hello."
 
 
 def _synthesize_f5tts(text: str, reference_audio: str = None) -> str:
@@ -1157,7 +1158,7 @@ def prewarm_engine(greeting_text: str = None, engine: str = None, reference_audi
     """
     import shutil
     if greeting_text is None:
-        greeting_text = "Hello there! This is Alex calling from Vocalyx. How are you doing today?"
+        greeting_text = "Hello there, this is Alex calling from Vocalyx. How are you doing today?"
 
     os.makedirs(TTS_OUTPUT_DIR, exist_ok=True)
     prewarmed_path = os.path.join(TTS_OUTPUT_DIR, "prewarmed_greeting.wav")
@@ -1193,7 +1194,7 @@ def prewarm_engine(greeting_text: str = None, engine: str = None, reference_audi
 
     goodbye_file = os.path.join(TTS_OUTPUT_DIR, "prewarmed_goodbye.wav")
     try:
-        gw = synthesize("Thank you for your time with Vocalyx. Have a wonderful day!", reference_audio=reference_audio, engine=active_engine)
+        gw = synthesize("Thank you for your time with Vocalyx. Have a wonderful day.", reference_audio=reference_audio, engine=active_engine)
         if gw and os.path.exists(gw):
             shutil.copy2(gw, goodbye_file)
     except Exception as _ge:
