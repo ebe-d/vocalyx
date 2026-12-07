@@ -1633,6 +1633,9 @@ const knowledge = {
         bar.style.width   = '100%';
         label.textContent = `✓ ${file.name} indexed!`;
         toast.success(`"${file.name}" uploaded successfully!`);
+        state.kbVersion = (state.kbVersion || 0) + 1;
+        if (typeof simPrewarm !== 'undefined') simPrewarm.invalidate('Knowledge Base updated — click Save & Apply before Start Call.');
+        if (typeof voicePrewarmManager !== 'undefined') voicePrewarmManager.invalidate('Knowledge Base updated — click Save & Apply before dialing.');
         await ui.loadDocuments();
       } catch (e) {
         bar.style.width      = '100%';
@@ -1654,6 +1657,9 @@ const knowledge = {
     try {
       await api.deleteDocument(id);
       toast.success('Document removed.');
+      state.kbVersion = (state.kbVersion || 0) + 1;
+      if (typeof simPrewarm !== 'undefined') simPrewarm.invalidate('Knowledge Base updated — click Save & Apply before Start Call.');
+      if (typeof voicePrewarmManager !== 'undefined') voicePrewarmManager.invalidate('Knowledge Base updated — click Save & Apply before dialing.');
       ui.loadDocuments();
     } catch (e) {
       toast.error(`Delete failed: ${e.message}`);
@@ -3201,7 +3207,7 @@ const voicePrewarmManager = {
     const scriptId = document.getElementById('phone-script-select')?.value || '';
     const scriptTxt = (document.getElementById('phone-script-text')?.value || '').trim().replace(/\s+/g, ' ');
     const ctxText = (document.getElementById('phone-call-context')?.value || '').trim().replace(/\s+/g, ' ');
-    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|outbound|${scriptId}|${scriptTxt}|${ctxText}`;
+    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|outbound|${scriptId}|${scriptTxt}|${ctxText}|kb${state.kbVersion || 0}`;
   },
 
   isWarmedForCurrent() {
@@ -3261,8 +3267,19 @@ const voicePrewarmManager = {
           : '';
         hint.innerHTML = `<span style="color:var(--color-lime,#c5f82a);">✓ ${escapeHtml(persona)} (${escapeHtml(ctx.engine.toUpperCase())}, ${escapeHtml(ctx.language)}) warmed &amp; ready${snippet}</span>`;
       } else {
-        const msg = reason || `Select voice, contact &amp; language, then click Re-Warm to lock ${escapeHtml(persona)} before calling.`;
+        const msg = reason || `Select voice, contact &amp; language, then click Save &amp; Apply / Re-Warm to lock ${escapeHtml(persona)} before calling.`;
         hint.innerHTML = `<span style="color:#f59e0b;">⚠ ${escapeHtml(reason ? reason : '') || msg}</span>`;
+      }
+    }
+    const briefWrap = document.getElementById('phone-mixed-brief-wrap');
+    const briefPre = document.getElementById('phone-mixed-brief-preview');
+    if (briefWrap && briefPre) {
+      const mb = warmed ? (this.warmedData?.mixed_brief || '').trim() : '';
+      if (mb) {
+        briefPre.textContent = mb;
+        briefWrap.style.display = 'block';
+      } else {
+        briefWrap.style.display = 'none';
       }
     }
     if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
@@ -3453,7 +3470,7 @@ const simPrewarm = {
     const scriptId = document.getElementById('sim-script-select')?.value || '';
     const scriptTxt = (document.getElementById('sim-script-text')?.value || '').trim().replace(/\s+/g, ' ');
     const ctxText = (document.getElementById('sim-call-context')?.value || '').trim().replace(/\s+/g, ' ');
-    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|${ctx.mode}|${scriptId}|${scriptTxt}|${ctxText}`;
+    return `${ctx.engine}|${ctx.voiceId}|${ctx.language}|${ctx.contactId}|${ctx.mode}|${scriptId}|${scriptTxt}|${ctxText}|kb${state.kbVersion || 0}`;
   },
 
   isWarmedForCurrent() {
@@ -3515,7 +3532,18 @@ const simPrewarm = {
           : '';
         hint.innerHTML = `<span style="color:var(--color-lime,#c5f82a);">✓ ${escapeHtml(persona)} (${escapeHtml(ctx.engine.toUpperCase())}) ready with 0.0s delay.${snippet}</span>`;
       } else {
-        hint.innerHTML = `<span style="color:#f59e0b;">⚠ ${escapeHtml(reason || `Click Re-Warm Voice to lock ${persona} (${ctx.language}) before starting call.`)}</span>`;
+        hint.innerHTML = `<span style="color:#f59e0b;">⚠ ${escapeHtml(reason || `Click Save & Apply / Re-Warm Voice to lock ${persona} (${ctx.language}) before starting call.`)}</span>`;
+      }
+    }
+    const briefWrap = document.getElementById('sim-mixed-brief-wrap');
+    const briefPre = document.getElementById('sim-mixed-brief-preview');
+    if (briefWrap && briefPre) {
+      const mb = warmed ? (this.warmedData?.mixed_brief || '').trim() : '';
+      if (mb) {
+        briefPre.textContent = mb;
+        briefWrap.style.display = 'block';
+      } else {
+        briefWrap.style.display = 'none';
       }
     }
     if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
@@ -4027,7 +4055,8 @@ function bindEvents() {
       setSetupBadge(cfg.scriptBadgeId, applied ? 'badge-lime' : 'badge-yellow', applied ? 'Applied' : 'Retry');
       setSetupBadge(cfg.ctxBadgeId, applied ? 'badge-lime' : 'badge-yellow', applied ? 'Applied' : 'Retry');
       if (applied) {
-        toast.success('Script & Context applied — ready to start call!');
+        const kbNote = mgr.warmedData?.kb_chunks > 0 ? ' + Knowledge Base' : '';
+        toast.success(`Mixed Context > Script${kbNote} & applied — ready to start call!`);
       }
     } catch (err) {
       toast.error(`Save & Apply failed: ${err.message}`);

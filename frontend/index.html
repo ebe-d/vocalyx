@@ -322,6 +322,11 @@
               <i data-lucide="save"></i> <span id="btn-phone-save-apply-label">Save &amp; Apply Script &amp; Context</span>
             </button>
 
+            <details id="phone-mixed-brief-wrap" style="margin-bottom:10px; padding:8px 10px; background:rgba(255,255,255,0.02); border:1px dashed var(--border); border-radius:6px; font-size:0.72rem; display:none;">
+              <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">Active Mixed Playbook (Context &gt; Script &gt; KB)</summary>
+              <pre id="phone-mixed-brief-preview" style="margin:6px 0 0; white-space:pre-wrap; word-break:break-word; font-family:inherit; color:var(--text-muted); max-height:160px; overflow-y:auto; line-height:1.35;"></pre>
+            </details>
+
             <button class="btn btn-lime btn-lg" id="btn-dial-twilio" disabled title="Click Re-Warm Voice first before dialing" style="width:100%; margin-bottom: 16px; justify-content:center;">
               <i data-lucide="phone-outgoing"></i> Call Real Phone
             </button>
@@ -620,8 +625,12 @@
                 <button type="button" class="btn btn-dark btn-sm" id="btn-sim-save-apply" style="width:100%; margin-top:8px; justify-content:center; padding:8px 12px; font-size:0.78rem;">
                   <i data-lucide="save"></i> <span id="btn-sim-save-apply-label">Save &amp; Apply Script &amp; Context</span>
                 </button>
+                <details id="sim-mixed-brief-wrap" style="margin-top:8px; padding:8px 10px; background:rgba(255,255,255,0.02); border:1px dashed var(--border); border-radius:6px; font-size:0.72rem; display:none;">
+                  <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">Active Mixed Playbook (Context &gt; Script &gt; KB)</summary>
+                  <pre id="sim-mixed-brief-preview" style="margin:6px 0 0; white-space:pre-wrap; word-break:break-word; font-family:inherit; color:var(--text-muted); max-height:160px; overflow-y:auto; line-height:1.35;"></pre>
+                </details>
                 <div style="font-size:0.7rem; color:var(--text-muted); margin-top:4px;">
-                  Pre-computes script &amp; context before the call so live responses stay fast, and locks both while on a call.
+                  Mixes Caller Context &gt; Script &gt; Knowledge Base before the call (0 ms live overhead), and locks both while on a call.
                 </div>
               </div>
             </div>

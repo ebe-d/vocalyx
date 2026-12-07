@@ -94,6 +94,51 @@ def add_document(filepath: str) -> None:
         _index_chunks.extend(chunks)
 
 
+def get_indexed_overview(query_hint: str = "", max_chunks: int = 8, max_chars: int = 2600) -> str:
+    """Return a concise overview of indexed Knowledge Base chunks for pre-call brief mixing."""
+    with _lock:
+        total = _index.ntotal
+        if total == 0 or not _index_chunks:
+            return ""
+        snapshot = list(_index_chunks)
+
+    selected: List[str] = []
+    seen = set()
+    # Always include opening overview chunks (product/pricing/overview)
+    for ch in snapshot[:4]:
+        c = ch.strip()
+        if c and c not in seen:
+            seen.add(c)
+            selected.append(c)
+
+    # If the KB has more chunks and a script/context hint exists, also grab top FAISS matches
+    if len(snapshot) > 4 and query_hint and query_hint.strip():
+        hint_hits = search(query_hint.strip()[:500], top_k=4, timeout=1.5)
+        for part in hint_hits.split("\n\n"):
+            p = part.strip()
+            if p and p not in seen:
+                seen.add(p)
+                selected.append(p)
+
+    # Fill any remaining slots up to max_chunks from remaining snapshot
+    for ch in snapshot[4:]:
+        if len(selected) >= max_chunks:
+            break
+        c = ch.strip()
+        if c and c not in seen:
+            seen.add(c)
+            selected.append(c)
+
+    out_parts: List[str] = []
+    used = 0
+    for item in selected:
+        if used + len(item) > max_chars and out_parts:
+            break
+        out_parts.append(item)
+        used += len(item) + 2
+    return "\n\n".join(out_parts)
+
+
 def prewarm_embedder() -> None:
     """
     Pre-load the sentence-transformer model in a background thread at startup.

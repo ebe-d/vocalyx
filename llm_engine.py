@@ -145,12 +145,115 @@ _LANGUAGE_NAMES = {
 
 @functools.lru_cache(maxsize=64)
 def _sanitize_script_content(raw_text: str) -> str:
-    """Pre-strip template placeholders once and cache for zero-latency live turns."""
-    clean = re.sub(r'\[[^\]]{1,40}\]', '', raw_text)
+    """Pre-strip template placeholders once while preserving structural section headers and line breaks."""
+    clean = re.sub(
+        r'\[(?!Call Script:|Caller Status|PRIORITY|UNIFIED|POST-CALL|KNOWLEDGE BASE|REMAINING|COMPLETED)[^\]]{1,40}\]',
+        '',
+        raw_text,
+        flags=re.IGNORECASE,
+    )
     clean = re.sub(r'<[^>]{1,40}>', '', clean)
     clean = re.sub(r'\{[^}]{1,40}\}', '', clean)
     clean = re.sub(r'\b(?:[Xx][Yy][Zz]|[Xx]{3,}|[Aa][Bb][Cc]\s+Company)\b', '', clean)
-    return re.sub(r'\s{2,}', ' ', clean).strip()
+    clean = re.sub(r'[ \t]{2,}', ' ', clean)
+    return re.sub(r'\n{3,}', '\n\n', clean).strip()
+
+
+def _chat_completion_with_fallback(messages: list, timeout: float = None, rescue_failed: bool = False) -> str:
+    """Call active Groq model with automatic fallback to 70B and 8B models."""
+    candidate_models = []
+    for _m in (get_active_model(), "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+        if _m and _m not in candidate_models:
+            candidate_models.append(_m)
+
+    last_err = None
+    for idx_m, model_name in enumerate(candidate_models):
+        try:
+            kwargs = {"model": model_name, "messages": messages}
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+            completion = _get_client().chat.completions.create(**kwargs)
+            raw_out = (completion.choices[0].message.content or "").strip()
+            raw_out = re.sub(r"<\|[^|>]+?\|>", "", raw_out).strip()
+            if raw_out:
+                return raw_out
+        except Exception as exc:
+            last_err = exc
+            err_str = str(exc)
+            print(f"[LLM Note] Model {model_name} failed: {err_str[:180]}")
+            if rescue_failed and idx_m == len(candidate_models) - 1:
+                m_fg = re.search(r'"arguments"\s*:\s*([^}]+)\}', err_str)
+                if m_fg:
+                    rescued = m_fg.group(1).strip().strip('"').strip("'").strip()
+                    if len(rescued) > 4:
+                        return rescued
+    raise last_err
+
+
+@functools.lru_cache(maxsize=32)
+def compile_unified_call_brief(
+    script_text: str = "",
+    call_context: str = "",
+    kb_overview: str = "",
+    contact_summary: str = "",
+) -> str:
+    """
+    Pre-compile Call Context, Call Script, and Knowledge Base into a single
+    conflict-free playbook before the call begins (0 ms overhead during live turns).
+    Priority: Context (overrides/state) > Script (remaining flow) > KB (factual answers).
+    """
+    s_clean = _sanitize_script_content(script_text) if script_text and script_text.strip() else ""
+    c_clean = _sanitize_script_content(call_context) if call_context and call_context.strip() else ""
+    kb_clean = (kb_overview or "").strip()
+    mem_clean = (contact_summary or "").strip()
+
+    if not any([s_clean, c_clean, kb_clean]):
+        return ""
+
+    # Deterministic structured fallback (also used when only 1 source exists or if Groq is offline)
+    fallback_parts = []
+    if c_clean or mem_clean:
+        p1 = "\n".join(x for x in [c_clean, mem_clean] if x)
+        fallback_parts.append(f"[PRIORITY 1 — CALLER CONTEXT & OVERRIDES]\n{p1}")
+    if s_clean:
+        fallback_parts.append(f"[PRIORITY 2 — CALL SCRIPT FLOW]\n{s_clean}")
+    if kb_clean:
+        fallback_parts.append(f"[PRIORITY 3 — VERIFIED KNOWLEDGE BASE FACTS]\n{kb_clean}")
+    deterministic_brief = "\n\n".join(fallback_parts)
+
+    # If Groq isn't configured yet, return the clean 3-tier deterministic brief
+    if not get_active_api_key():
+        return deterministic_brief
+
+    mixer_prompt = (
+        "You are a call-prep planner preparing a unified, conflict-free call brief for a live phone agent.\n"
+        "Combine the inputs below using STRICT PRIORITY:\n"
+        "1. PRIORITY 1 — CALLER CONTEXT & OVERRIDES: Where this caller stands right now. If Context says steps were already completed (e.g., pitched or booked earlier), explicitly state which script steps to SKIP.\n"
+        "2. PRIORITY 2 — REMAINING CALL SCRIPT FLOW: The exact remaining steps/goals in order starting from the caller's current position.\n"
+        "3. PRIORITY 3 — VERIFIED KNOWLEDGE BASE FACTS: Concise bullet points of facts (pricing, plans, demo slots, setup, rules) from the Knowledge Base for answering caller questions.\n\n"
+        "Rules:\n"
+        "- Write concise plain text under 220 words total.\n"
+        "- Preserve exact numbers/names/dates from KB and Context cleanly.\n"
+        "- Output ONLY the three labeled sections ([PRIORITY 1 — CALLER CONTEXT & OVERRIDES], [PRIORITY 2 — REMAINING CALL SCRIPT FLOW], [PRIORITY 3 — VERIFIED KNOWLEDGE BASE FACTS]). Omit a section only if its input was empty."
+    )
+    user_payload = (
+        f"CALLER CONTEXT:\n{c_clean or '(none)'}\n\n"
+        f"CONTACT MEMORY:\n{mem_clean or '(none)'}\n\n"
+        f"CALL SCRIPT:\n{s_clean or '(none)'}\n\n"
+        f"KNOWLEDGE BASE EXCERPTS:\n{kb_clean or '(none)'}"
+    )
+    try:
+        mixed = _chat_completion_with_fallback(
+            [
+                {"role": "system", "content": mixer_prompt},
+                {"role": "user", "content": user_payload},
+            ],
+            timeout=8.0,
+        )
+        return _sanitize_script_content(mixed) or deterministic_brief
+    except Exception as exc:
+        print(f"[LLM Pre-Call Mixer Note]: {exc}")
+        return deterministic_brief
 
 
 def get_chat_response(
@@ -218,22 +321,24 @@ def get_chat_response(
         f"Keep your response to 1 short, crisp spoken sentence (under 22 words whenever possible) so it sounds natural and responsive over the phone.{lang_instruction}",
     ]
 
-    # Active call script & live caller status/context (highest operational priority)
+    # Active unified call playbook (Context > Script > Knowledge Base)
     if script_content and script_content.strip():
         clean_script = _sanitize_script_content(script_content)
         system_parts.append(
-            "\nMANDATORY CALL SCRIPT & CALLER CONTEXT — You MUST follow the context, caller's previous position/status, and script steps below on every turn. "
-            "Check the conversation history carefully so you advance cleanly and NEVER restart the script, re-greet, or repeat an earlier step or question already asked in this call. "
-            "If the caller's latest reply sounds unclear, noisy, or partial (such as a speech-recognition quirk), stay on your CURRENT step and politely clarify what you just asked instead of jumping back to an earlier step. "
-            "Prioritize these instructions over generic defaults. "
-            "CRITICAL: Your reply must contain ONLY natural spoken words. Never output template placeholders like [Name], [Company], XYZ, ABC, <Bracket>, or {variable}. "
-            "If you need a name and don't have it, use the contact's real name from memory or say 'you' instead:\n"
+            "\nUNIFIED CALL PLAYBOOK & PRIORITY RULES:\n"
+            "- PRIORITY 1 (Caller Context & Overrides) wins over generic Script defaults—if Context states steps are already done, SKIP them.\n"
+            "- PRIORITY 2 (Call Script Flow) guides your remaining steps in order without restarting, re-greeting, or repeating already-answered questions.\n"
+            "- PRIORITY 3 (Knowledge Base Facts) answers factual product, pricing, schedule, or FAQ questions accurately—answer concisely from KB, then continue your current Priority 2 step.\n"
+            "- If the caller's latest reply sounds unclear or partial, stay on your CURRENT step and clarify politely instead of jumping back.\n"
+            "- Output ONLY natural spoken words (never template placeholders like [Name], XYZ, or bracket labels).\n"
             f"{clean_script}"
         )
 
     if rag_context:
         system_parts.append(
-            f"\nRelevant information from our knowledge base:\n{rag_context}"
+            "\n[PRIORITY 3 — LIVE KNOWLEDGE BASE MATCH FOR CALLER'S QUESTION]\n"
+            "Use these facts ONLY to answer the caller's factual question accurately without breaking your Priority 1/2 flow:\n"
+            f"{rag_context}"
         )
 
     memory_lines = []
@@ -290,36 +395,7 @@ def get_chat_response(
     if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_message:
         messages.append({"role": "user", "content": user_message})
 
-    # Call Groq with automatic model fallback so tool_use_failed / <|channel|> quirks on non-English never 500
-    import re as _re_clean
-    candidate_models = []
-    for _m in (get_active_model(), "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
-        if _m and _m not in candidate_models:
-            candidate_models.append(_m)
-
-    last_err = None
-    for idx_m, model_name in enumerate(candidate_models):
-        try:
-            completion = _get_client().chat.completions.create(
-                model=model_name,
-                messages=messages,
-            )
-            raw_out = (completion.choices[0].message.content or "").strip()
-            raw_out = _re_clean.sub(r"<\|[^|>]+?\|>", "", raw_out).strip()
-            if raw_out:
-                return raw_out
-        except Exception as exc:
-            last_err = exc
-            err_str = str(exc)
-            print(f"[LLM get_chat_response Note] Model {model_name} failed: {err_str[:180]}")
-            # If this is the last fallback, rescue clean text from failed_generation if present
-            if idx_m == len(candidate_models) - 1:
-                m_fg = _re_clean.search(r'"arguments"\s*:\s*([^}]+)\}', err_str)
-                if m_fg:
-                    rescued = m_fg.group(1).strip().strip('"').strip("'").strip()
-                    if len(rescued) > 4:
-                        return rescued
-    raise last_err
+    return _chat_completion_with_fallback(messages, rescue_failed=True)
 
 
 def _sanitize_greeting(text: str) -> Optional[str]:

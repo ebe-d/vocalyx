@@ -413,6 +413,7 @@ async def upload_document(file: UploadFile = File(...), db: Session = Depends(ge
         rag_engine.add_document(filepath)
     except Exception:
         pass  # Indexing failure is non-fatal
+    _COMPOSED_PROMPT_CACHE.clear()
 
     return {"message": "Document uploaded and indexed", "filename": file.filename, "id": db_doc.id}
 
@@ -432,6 +433,7 @@ def delete_document(doc_id: int, db: Session = Depends(get_db)):
         os.remove(doc.filepath)
     db.delete(doc)
     db.commit()
+    _COMPOSED_PROMPT_CACHE.clear()
     return {"message": "Document deleted"}
 
 
@@ -482,6 +484,7 @@ async def chat(request: ChatRequest, db: Session = Depends(get_db)):
         request.script_id,
         request.call_context,
         request.script_text,
+        contact_id=request.contact_id,
     )
 
     target_lang = request.language or contact_memory.get("preferred_language") or "en-US"
@@ -607,15 +610,17 @@ def _compose_script_and_context(
     script_id_val,
     raw_call_context: Optional[str],
     raw_script_text: Optional[str] = None,
+    contact_id=None,
 ) -> Optional[str]:
-    """Compose & cache canonical script + caller context so live turns incur zero extra overhead."""
+    """
+    Pre-compile & cache a unified conflict-free Call Playbook mixing
+    Caller Context (Priority 1) > Call Script (Priority 2) > Knowledge Base (Priority 3).
+    Runs during Save & Apply / Pre-Warm; live calls hit the cache in 0 ms.
+    """
     clean_script_txt = (raw_script_text or "").strip()
     ctx_clean = (raw_call_context or "").strip()
-    cache_key = (str(script_id_val or ""), clean_script_txt, ctx_clean)
-    if cache_key in _COMPOSED_PROMPT_CACHE:
-        return _COMPOSED_PROMPT_CACHE[cache_key]
 
-    parts = []
+    script_block = ""
     if clean_script_txt:
         title = "Custom Script"
         if script_id_val:
@@ -625,26 +630,63 @@ def _compose_script_and_context(
                     title = s_obj.title
             except Exception:
                 pass
-        parts.append(f"[Call Script: {title}]\n{clean_script_txt}")
+        script_block = f"{title}:\n{clean_script_txt}"
     elif script_id_val:
         try:
             s_obj = db.query(models.Script).filter(models.Script.id == int(script_id_val)).first()
             if s_obj and s_obj.content:
-                parts.append(f"[Call Script: {s_obj.title}]\n{s_obj.content.strip()}")
+                script_block = f"{s_obj.title}:\n{s_obj.content.strip()}"
         except Exception:
             pass
-    if ctx_clean:
-        if not parts or ctx_clean not in parts[0]:
-            parts.append(f"[Caller Status & Live Context]\n{ctx_clean}")
 
-    composed = "\n\n".join(parts) if parts else None
-    if composed:
-        from backend import llm_engine
-        llm_engine._sanitize_script_content(composed)
+    kb_total = 0
+    kb_overview = ""
+    try:
+        from backend import rag_engine
+        kb_total = int(getattr(rag_engine._index, "ntotal", 0) or 0)
+        if kb_total > 0:
+            kb_overview = rag_engine.get_indexed_overview(query_hint=f"{script_block}\n{ctx_clean}")
+    except Exception:
+        kb_total = 0
+        kb_overview = ""
+
+    cache_key = (str(script_id_val or ""), script_block, ctx_clean, str(contact_id or ""), str(kb_total))
+    if cache_key in _COMPOSED_PROMPT_CACHE:
+        return _COMPOSED_PROMPT_CACHE[cache_key]
+
+    contact_summary = ""
+    if contact_id:
+        try:
+            c_obj = db.query(models.Contact).filter(models.Contact.id == int(contact_id)).first()
+            if c_obj:
+                mem_bits = [f"Name: {c_obj.name}"]
+                if c_obj.interest_level and c_obj.interest_level != "Unknown":
+                    mem_bits.append(f"Interest: {c_obj.interest_level}")
+                if c_obj.last_topic:
+                    mem_bits.append(f"Last Topic: {c_obj.last_topic}")
+                if c_obj.commitments:
+                    mem_bits.append(f"Commitments: {c_obj.commitments}")
+                if c_obj.concerns:
+                    mem_bits.append(f"Concerns: {c_obj.concerns}")
+                contact_summary = "; ".join(mem_bits)
+        except Exception:
+            pass
+
+    if not any([script_block, ctx_clean, kb_overview]):
+        _COMPOSED_PROMPT_CACHE[cache_key] = None
+        return None
+
+    from backend import llm_engine
+    unified_brief = llm_engine.compile_unified_call_brief(
+        script_text=script_block,
+        call_context=ctx_clean,
+        kb_overview=kb_overview,
+        contact_summary=contact_summary,
+    )
     if len(_COMPOSED_PROMPT_CACHE) > 64:
         _COMPOSED_PROMPT_CACHE.clear()
-    _COMPOSED_PROMPT_CACHE[cache_key] = composed
-    return composed
+    _COMPOSED_PROMPT_CACHE[cache_key] = unified_brief or None
+    return _COMPOSED_PROMPT_CACHE[cache_key]
 
 
 def _sync_active_voice_audio(audio_path: Optional[str]):
@@ -771,7 +813,13 @@ async def post_tts_prewarm(request: Request, db: Session = Depends(get_db)):
         selected_voice if req_lang not in ("kn-IN", "kn", "hi-IN", "hi") else None,
         active_engine,
     )
-    combined_ctx = _compose_script_and_context(db, req_script_id, req_call_context, req_script_text)
+    combined_ctx = _compose_script_and_context(
+        db,
+        req_script_id,
+        req_call_context,
+        req_script_text,
+        contact_id=req_contact_id,
+    )
 
     custom_greeting = None
     if combined_ctx:
@@ -831,12 +879,20 @@ async def post_tts_prewarm(request: Request, db: Session = Depends(get_db)):
             f"f5_loaded={getattr(tts_engine, 'f5_model', None) is not None} "
             f"lux_loaded={getattr(tts_engine, 'lux_model', None) is not None} ({elapsed:.2f}s)"
         )
+        kb_chunks_count = 0
+        try:
+            from backend import rag_engine as _rag_cnt
+            kb_chunks_count = int(getattr(_rag_cnt._index, "ntotal", 0) or 0)
+        except Exception:
+            pass
         return {
             "success": True,
             "ready": True,
             "boot_id": SERVER_BOOT_ID,
             "greeting_url": "/tts_output/prewarmed_greeting.wav",
             "greeting_text": greeting_text,
+            "mixed_brief": combined_ctx or "",
+            "kb_chunks": kb_chunks_count,
             "voice_id": selected_voice.id if selected_voice else None,
             "voice_name": selected_voice.name if selected_voice else persona_name,
             "persona_name": persona_name,
@@ -1756,6 +1812,7 @@ def initiate_phone_call(call_req: TwilioCallRequest, request: Request, db: Sessi
         call_req.script_id,
         call_req.call_context,
         call_req.script_text,
+        contact_id=call_req.contact_id,
     )
 
     try:
