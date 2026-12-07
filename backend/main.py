@@ -2159,11 +2159,14 @@ async def twilio_respond_webhook(request: Request):
             synth_future = loop.run_in_executor(None, _run_tts)
             twilio_service.pending_synth_futures[synth_key] = synth_future
 
-            model_cold = (
-                (call_engine or "").lower() in ("f5tts", "f5-tts", "f5")
-                and getattr(tts_mod, "f5_model", None) is None
-            )
-            deadline = t_req_start + (1.2 if model_cold else 5.5)
+            is_f5_engine = (call_engine or "").lower() in ("f5tts", "f5-tts", "f5")
+            model_cold = is_f5_engine and getattr(tts_mod, "f5_model", None) is None
+            if model_cold:
+                deadline = t_req_start + 1.2
+            elif is_f5_engine and len(agent_reply or "") > 110:
+                deadline = min(t_req_start + 2.8, time.monotonic() + 1.0)
+            else:
+                deadline = t_req_start + 3.8
             while not synth_future.done() and time.monotonic() < deadline:
                 await asyncio.sleep(0.08)
 

@@ -2794,7 +2794,7 @@ const twilioManager = {
           }
         }
       } catch {}
-    }, 2000);
+    }, 3500);
   },
 
   showPhoneAnalysis(analysis) {
