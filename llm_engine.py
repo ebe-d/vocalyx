@@ -217,7 +217,9 @@ def get_chat_response(
         clean_script = _re.sub(r'\s{2,}', ' ', clean_script).strip()
         system_parts.append(
             "\nMANDATORY CALL SCRIPT & CALLER CONTEXT — You MUST follow the context, caller's previous position/status, and script steps below on every turn. "
-            "Check the conversation history so you advance cleanly without repeating finished steps, and prioritize these instructions over generic defaults. "
+            "Check the conversation history carefully so you advance cleanly and NEVER restart the script, re-greet, or repeat an earlier step or question already asked in this call. "
+            "If the caller's latest reply sounds unclear, noisy, or partial (such as a speech-recognition quirk), stay on your CURRENT step and politely clarify what you just asked instead of jumping back to an earlier step. "
+            "Prioritize these instructions over generic defaults. "
             "CRITICAL: Your reply must contain ONLY natural spoken words. Never output template placeholders like [Name], [Company], XYZ, ABC, <Bracket>, or {variable}. "
             "If you need a name and don't have it, use the contact's real name from memory or say 'you' instead:\n"
             f"{clean_script}"
@@ -261,11 +263,16 @@ def get_chat_response(
 
     messages = [{"role": "system", "content": system_prompt}]
 
-    # In-call conversation context
+    # In-call conversation context (preserve full call up to 40 turns; if longer, keep opening + latest 38)
     if conversation_history:
-        for turn in conversation_history[-8:]:
+        history_slice = (
+            conversation_history
+            if len(conversation_history) <= 40
+            else list(conversation_history[:2]) + list(conversation_history[-38:])
+        )
+        for turn in history_slice:
             r = turn.get("role")
-            txt = turn.get("text") or turn.get("content") or ""
+            txt = (turn.get("text") or turn.get("content") or "").strip()
             if not txt:
                 continue
             if r in ["user", "caller"]:
